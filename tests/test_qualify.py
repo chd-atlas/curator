@@ -411,3 +411,22 @@ def test_requests_are_read_for_thin_hits_and_their_absence_is_said(tmp_path: Pat
     assert "thin-hit routing was not applied" in without.output
     missing = runner.invoke(app, _args(tmp_path, "--requests", str(tmp_path / "no.jsonl")))
     assert missing.exit_code == 2
+
+
+def test_qualify_reads_every_check_round_and_refuses_rounds_that_disagree(tmp_path: Path) -> None:
+    """A hit whose first-round check answer is an error row is owed with that file alone and
+    answered once the follow-up round is passed too; a key answered differently in two rounds
+    exits 2, as it does for `triage-combine`."""
+    _run(tmp_path, check_rows={"PMID:3": {"decision": "garbled"}})  # PMID:3 is an invalid answer
+    first = tmp_path / "check.jsonl"
+    second = tmp_path / "check-2.jsonl"
+    _rows(second, {"PMID:3": exc("PMID:3", "not_chd")})
+    alone = runner.invoke(app, _args(tmp_path))
+    assert alone.exit_code == 1 and "INCOMPLETE" in alone.output and "PMID:3" in alone.output
+    both = runner.invoke(app, _args(tmp_path, "--check", str(second)))
+    assert both.exit_code == 0, both.output
+    assert "INCOMPLETE" not in both.output and "entries:" in both.output
+    _rows(second, {"PMID:3": inc("PMID:3")})
+    _rows(first, {"PMID:3": exc("PMID:3", "not_chd")})
+    clash = runner.invoke(app, _args(tmp_path, "--check", str(second)))
+    assert clash.exit_code == 2 and "PMID:3" in clash.output

@@ -825,7 +825,8 @@ chd-curator qualify triage TBX5 --screen screen-ans.jsonl --check check-ans.json
 
 A model fills `triage-screen` only after it passes in its place in the hybrid. `qualify triage`
 takes a gene's approved curation as the gold (each decided hit's final decision and the number of
-approved findings citing it), reads the screen's and the check's `ask` answers over the gold's hits,
+approved findings citing it), reads the screen's and the check's `ask` answers over the gold's hits (repeat `--check` for each
+check round, in order; a key answered differently in two rounds exits 2),
 and runs `triage-combine`'s own rules (the check over the risky classes, the audit sample seeded
 by `--run`, every unanswered hit). The verdict is PASS when no hit with approved findings is
 lost, FAIL otherwise (the lost PMIDs are named), and INCOMPLETE when the check owes hits it has not
