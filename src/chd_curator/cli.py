@@ -2169,7 +2169,9 @@ def _answers_values(path: Path, field: str) -> set[str]:
 def qualify_triage_command(
     symbol: str = typer.Argument(..., help="The approved symbol whose curation is the gold."),
     screen: Path = typer.Option(..., "--screen", help="The screen's answers JSONL."),
-    check: Path = typer.Option(..., "--check", help="The capable check's answers JSONL."),
+    check: list[Path] = typer.Option(
+        ..., "--check", help="A check answers JSONL; repeat it for each check round, in order."
+    ),
     run: str = typer.Option(..., "--run", help="The run id (seeds the audit)."),
     site: Path = typer.Option(..., "--site", help="The site config YAML (its triage-screen role)."),
     gold_root: Path = typer.Option(
@@ -2187,7 +2189,9 @@ def qualify_triage_command(
     answers must cover exactly the gene's decided hits: a key outside them, or a decided hit with
     no row (an error row counts as one), exits 2, because the score is defined over the gold's
     hits. The hybrid is `triage-combine`'s (the check over the
-    risky classes, the audit sample seeded by `--run`, every unanswered hit); with `--requests`,
+    risky classes, the audit sample seeded by `--run`, every unanswered hit). Repeat `--check`
+    for each check round, in order: the rounds are merged as `triage-combine` merges them, and
+    a key answered differently in two rounds exits 2. With `--requests`,
     a hit PubMed had no record or abstract for is checked too, as `triage-combine` does, and
     without it a line says thin-hit routing was not applied. PASS means no paper with approved
     findings is lost. Prints the score and, for a PASS or FAIL, the register entry to propose
@@ -2205,7 +2209,9 @@ def qualify_triage_command(
         gold = qualify_module.triage_gold(gold_root, symbol, _atlas_cli(gold_root, atlas_cli))
         keys = set(gold)
         answered = triage_module.read_answers(screen, keys)
-        checked = triage_module.read_answers(check, keys)
+        checked = triage_module.merge_check_answers(
+            [(p, triage_module.read_answers(p, keys)) for p in check]
+        )
         thin = (
             triage_module.thin_keys(triage_module.read_request_rows(requests))
             if requests is not None
@@ -2251,7 +2257,7 @@ def qualify_triage_command(
         typer.echo("thin-hit routing was not applied (no --requests given)")
     if score.verdict == "INCOMPLETE":
         raise typer.Exit(code=1)
-    check_keys = _answers_values(check, "model_key")
+    check_keys = set().union(*(_answers_values(p, "model_key") for p in check))
     entry = qualify_module.proposed_entry(
         symbol,
         gold,
