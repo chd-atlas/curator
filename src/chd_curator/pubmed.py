@@ -59,6 +59,15 @@ class PubMedError(Exception):
     """PubMed gave an answer the curator tooling cannot safely use."""
 
 
+class PubMedUnavailable(PubMedError):
+    """PubMed could not be reached, or answered HTTP 429 or 5xx: an outage, not content.
+
+    The client does not retry, so this is raised at the first failure. The CLI exits 75 for
+    it and 1 for every other `PubMedError` (a body that is not JSON, a count that changed,
+    no record for a PMID).
+    """
+
+
 @dataclass(frozen=True)
 class PaperMeta:
     """The esummary fields a publication record is built from."""
@@ -293,6 +302,9 @@ def urllib_fetch(url: str) -> bytes:
             body: bytes = response.read()
             return body
     except urllib.error.HTTPError as exc:
-        raise PubMedError(f"PubMed answered HTTP {exc.code} {exc.reason}") from None
+        message = f"PubMed answered HTTP {exc.code} {exc.reason}"
+        if exc.code == 429 or exc.code >= 500:
+            raise PubMedUnavailable(message) from None
+        raise PubMedError(message) from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        raise PubMedError(f"could not reach PubMed: {type(exc).__name__}") from None
+        raise PubMedUnavailable(f"could not reach PubMed: {type(exc).__name__}") from None

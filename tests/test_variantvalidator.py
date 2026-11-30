@@ -5,9 +5,11 @@ answers: step one on NM_021005.3, step two on MANE NM_021005.4."""
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -557,3 +559,40 @@ def test_a_non_404_http_error_is_not_caught_by_place() -> None:
 
     with pytest.raises(vv.VariantValidatorError, match="429"):
         place(f"{TBX5}:c.1A>G", TBX5, fetch)
+
+
+def _http(status: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://x", status, "reason", {}, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (urllib.error.URLError("no route"), vv.VariantValidatorUnavailable),
+        (TimeoutError("timed out"), vv.VariantValidatorUnavailable),
+        (http.client.RemoteDisconnected("closed"), vv.VariantValidatorUnavailable),
+        (ConnectionResetError("reset"), vv.VariantValidatorUnavailable),
+        (_http(429), vv.VariantValidatorUnavailable),
+        (_http(500), vv.VariantValidatorUnavailable),
+        (_http(503), vv.VariantValidatorUnavailable),
+        (_http(400), vv.VariantValidatorError),
+        (_http(404), vv.NotFound),
+    ],
+    ids=["url-error", "timeout", "http-exception", "os-error", "429", "500", "503", "400", "404"],
+)
+def test_an_outage_is_told_from_an_answer_the_client_cannot_use(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException, expected: type[Exception]
+) -> None:
+    class Quiet:
+        def wait(self) -> None:
+            pass
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(vv, "_throttle", Quiet())
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(vv.VariantValidatorError) as caught:
+        vv.urllib_fetch("https://example.invalid/x")
+    assert type(caught.value) is expected
+    assert "VariantValidator" in str(caught.value)

@@ -29,7 +29,7 @@ from jsonschema import Draft202012Validator
 from chd_curator import pubmed
 from chd_curator.atlas import schema_validator
 from chd_curator.fs import write_bytes_atomically
-from chd_curator.pubmed import PubMedError
+from chd_curator.pubmed import PubMedError, PubMedUnavailable
 from chd_curator.records import RecordError, literature_path, load_round_trip, with_triage
 from chd_curator.run import TriageChange
 from chd_curator.write import WriteRefused, write_literature
@@ -51,7 +51,11 @@ NO_ABSTRACT: Final = "(no abstract in PubMed)"
 
 
 class TriageError(Exception):
-    """A content failure (exit 1)."""
+    """A content failure (exit 1), or 75 when ``code`` says PubMed was unreachable."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class TriageUsageError(TriageError):
@@ -93,7 +97,8 @@ def triage_requests(
         titles = pubmed.efetch_abstracts(digits, fetch, api_key=api_key)
         meta = pubmed.esummary(digits, fetch, api_key=api_key)
     except (PubMedError, urllib.error.URLError, RecordError, OSError, KeyError) as exc:
-        raise TriageError(str(exc)) from None
+        outage = isinstance(exc, (PubMedUnavailable, urllib.error.URLError))
+        raise TriageError(str(exc), 75 if outage else 1) from None
     rows = []
     for pmid, d in zip(pending, digits, strict=True):
         paper = meta.get(d)
@@ -388,7 +393,11 @@ def write_requests(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
 
 def load_decisions(path: Path, symbol: str) -> dict[str, dict[str, Any]]:
     """The decisions of a `triage-combine` file for `symbol` (the approved symbol); refuses one
-    still awaiting the check (exit 1) and one written for another gene or none (exit 1)."""
+    still awaiting the check (exit 1) and one written for another gene or none (exit 1).
+
+    The "still await the check" refusal stays exit 1 and is never 75: a hit is owed when the
+    check was unreachable or when it returned an answer curator refused, and the row does not
+    say which, so curator cannot tell an outage from content here."""
     return load_decisions_file(path, symbol)[0]
 
 

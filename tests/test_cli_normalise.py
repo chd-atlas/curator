@@ -20,7 +20,12 @@ from typer.testing import CliRunner, Result
 from chd_curator import cli
 from chd_curator.atlas import Frame
 from chd_curator.cli import app
-from chd_curator.variantvalidator import NotFound, VariantValidatorError, url
+from chd_curator.variantvalidator import (
+    NotFound,
+    VariantValidatorError,
+    VariantValidatorUnavailable,
+    url,
+)
 from chd_curator.write import WriteRefused
 
 runner = CliRunner()
@@ -418,7 +423,7 @@ def test_normalise_leaves_approval_and_verified_by_untouched(
     ]
 
 
-def test_a_network_failure_writes_nothing_and_exits_1(
+def test_a_network_failure_writes_nothing_and_exits_75(
     stub_atlas: Path, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     text = literature(variant(1, "c.835C>T", "p.R279X"), variant(2, "c.998G>T", "p.D111Y"))
@@ -427,15 +432,40 @@ def test_a_network_failure_writes_nothing_and_exits_1(
 
     def fetch(request_url: str) -> bytes:
         if "c.998" in request_url or "c.998" in request_url.replace("%3A", ":"):
-            raise VariantValidatorError("could not reach VariantValidator: URLError")
+            raise VariantValidatorUnavailable("could not reach VariantValidator: URLError")
         return good
 
     monkeypatch.setattr(cli, "_vv_fetch", fetch)
 
     result = _normalise(stub_atlas, root)
 
-    assert result.exit_code == 1
+    assert result.exit_code == 75
     assert "could not reach VariantValidator" in result.stdout
+    assert path.read_text() == text
+
+
+def test_an_answer_curator_cannot_use_writes_nothing_and_exits_1_not_75(
+    stub_atlas: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Content, not an outage: VariantValidator answered, and the answer has no metadata.
+
+    The stub returns a real answer with `metadata` removed, so `_metadata` is what refuses it.
+    """
+    text = literature(variant(1, "c.835C>T", "p.R279X"))
+    path = _write(root, text)
+    answer = json.loads((FIXTURES / C835).read_bytes())
+    del answer["metadata"]
+    body = json.dumps(answer).encode()
+
+    def fetch(request_url: str) -> bytes:
+        return body
+
+    monkeypatch.setattr(cli, "_vv_fetch", fetch)
+
+    result = _normalise(stub_atlas, root)
+
+    assert result.exit_code == 1
+    assert "VariantValidator" in result.stdout and "nothing was written" in result.stdout
     assert path.read_text() == text
 
 
@@ -992,7 +1022,7 @@ def test_a_404_refuses_that_variant_and_places_the_others(
     assert one["normalisation"] == two["normalisation"] == 1
 
 
-def test_a_429_still_aborts_and_writes_nothing(
+def test_a_429_aborts_with_exit_75_and_writes_nothing(
     stub_atlas: Path, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     text = literature(variant(1, "c.835C>T", "p.R279X"), variant(2, "c.998G>T", "p.D111Y"))
@@ -1004,7 +1034,7 @@ def test_a_429_still_aborts_and_writes_nothing(
         _by_url(
             {
                 (f"{TBX5}:c.835C>T", TBX5): (FIXTURES / C835).read_bytes(),
-                (f"{TBX5}:c.998G>T", TBX5): VariantValidatorError(
+                (f"{TBX5}:c.998G>T", TBX5): VariantValidatorUnavailable(
                     "VariantValidator answered HTTP 429 Too Many Requests"
                 ),
             }
@@ -1013,7 +1043,7 @@ def test_a_429_still_aborts_and_writes_nothing(
 
     result = _with_run(stub_atlas, root)
 
-    assert result.exit_code == 1
+    assert result.exit_code == 75
     assert "HTTP 429" in result.stdout and "nothing was written" in result.stdout
     assert path.read_text() == text
     assert not (run / "normalise.json").exists()

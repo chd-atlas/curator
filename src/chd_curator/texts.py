@@ -46,7 +46,8 @@ be read), ``failed:``, ``bot check`` or ``not carried over:`` (``NOT_CARRIED_OVE
 written without a request), or state what a source answered (``found, ...``,
 ``no record``, ``not available (404)``, ``free copies: N``, ``supplement links: N``,
 ``zip files: N``). A source failing for one paper is an attempt, never fatal; the run stops,
-exit 1, when PubMed fails or has no record for a PMID, a ``fetch.json`` is unusable, a supplied
+exit 75 when PubMed is unreachable or answers HTTP 429 or 5xx, and exit 1 when it has no
+record for a PMID, a ``fetch.json`` is unusable, a supplied
 PDF cannot be read or a file cannot be written.
 """
 
@@ -56,6 +57,7 @@ import hashlib
 import json
 import re
 import shutil
+import urllib.error
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -103,7 +105,8 @@ _UNSAFE: Final = re.compile(r"[\x00-\x1f\x7f/\\]")
 
 class TextsError(Exception):
     """A refusal: ``code`` is the exit code (1 for a failed fetch, an unusable cache or a file
-    that cannot be written, 2 for an argument or a file the command was told to use)."""
+    that cannot be written, 2 for an argument or a file the command was told to use, 75 for
+    PubMed being unreachable)."""
 
     def __init__(self, message: str, code: int) -> None:
         super().__init__(message)
@@ -841,7 +844,8 @@ def gather_papers(
         metas = pubmed.esummary(need, fetch, api_key=api_key)
     except (pubmed.PubMedError, OSError) as exc:
         message = str(exc)
-        raise TextsError(message.replace(api_key, "***") if api_key else message, 1) from None
+        code = 75 if isinstance(exc, (pubmed.PubMedUnavailable, urllib.error.URLError)) else 1
+        raise TextsError(message.replace(api_key, "***") if api_key else message, code) from None
     for digits in need:
         if digits not in abstracts or digits not in metas:
             raise TextsError(f"PubMed returned no record for PMID:{digits}; nothing was fetched", 1)

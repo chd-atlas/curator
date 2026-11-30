@@ -24,7 +24,7 @@ from typer.testing import CliRunner, Result
 from chd_curator import cli
 from chd_curator.atlas import plain
 from chd_curator.cli import app
-from chd_curator.pubmed import PubMedError
+from chd_curator.pubmed import PubMedError, PubMedUnavailable
 from fake_pubmed import FakePubMed, papers
 
 runner = CliRunner()
@@ -180,30 +180,41 @@ def _count_changes(url: str) -> bytes:
     return json.dumps({"esearchresult": {"count": str(count), "idlist": ids}}).encode()
 
 
-FAILURES = {
-    "pubmed-error": _Boom(PubMedError("PubMed answered HTTP 500")),
+# An outage: PubMed unreachable, or answering 429 or 5xx. The pipeline reads exit 75 as
+# infrastructure.
+OUTAGES = {
+    "pubmed-unavailable": _Boom(PubMedUnavailable("PubMed answered HTTP 500 Server Error")),
+    "unreachable": _Boom(PubMedUnavailable("could not reach PubMed: URLError")),
     "url-error": _Boom(urllib.error.URLError("no route")),
     "http-429": _Boom(urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, None)),  # type: ignore[arg-type]
+}
+
+# Content: PubMed answered, and the answer is not usable. The pipeline reads exit 1 as content.
+CONTENT_FAILURES = {
+    "pubmed-error": _Boom(PubMedError("PubMed answered HTTP 400 Bad Request")),
     "html-body": _Boom(None, b"<html>Service unavailable</html>"),
     "count-changes": _count_changes,
 }
 
 
-@pytest.mark.parametrize("name", sorted(FAILURES))
-@pytest.mark.parametrize("existing", [False, True])
-def test_a_pubmed_failure_exits_1_and_leaves_the_file_exactly_as_it_was(
-    root: Path, stub_atlas: Path, monkeypatch: pytest.MonkeyPatch, name: str, existing: bool
-) -> None:
+def _search_fails_and_leaves_the_file(
+    root: Path,
+    stub_atlas: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fetch: Callable[[str], bytes],
+    existing: bool,
+    code: int,
+) -> Result:
     path = root / "curation" / "literature" / "TBX5.yaml"
     if existing:
         _install(monkeypatch, FakePubMed(papers("9")))
         assert _search(stub_atlas, root, "TBX5").exit_code == 0
         before = path.read_bytes()
-    _install(monkeypatch, FAILURES[name])
+    _install(monkeypatch, fetch)
 
     result = _search(stub_atlas, root, "TBX5")
 
-    assert result.exit_code == 1, result.stdout
+    assert result.exit_code == code, result.stdout
     if existing:
         assert path.read_bytes() == before
     else:
@@ -211,6 +222,62 @@ def test_a_pubmed_failure_exits_1_and_leaves_the_file_exactly_as_it_was(
         assert not path.parent.exists()  # not even the directory is created early
     # No stray temporary from the atomic write, and no directory litter.
     assert [p.name for p in (root / "curation").rglob("*.tmp")] == []
+    return result
+
+
+@pytest.mark.parametrize("name", sorted(OUTAGES))
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_pubmed_outage_exits_75_and_leaves_the_file_exactly_as_it_was(
+    root: Path, stub_atlas: Path, monkeypatch: pytest.MonkeyPatch, name: str, existing: bool
+) -> None:
+    result = _search_fails_and_leaves_the_file(
+        root, stub_atlas, monkeypatch, OUTAGES[name], existing, 75
+    )
+    if isinstance(OUTAGES[name].exc, PubMedUnavailable):
+        assert "PubMed" in result.stdout  # the message still names the service
+
+
+@pytest.mark.parametrize("name", sorted(CONTENT_FAILURES))
+@pytest.mark.parametrize("existing", [False, True])
+def test_an_unusable_pubmed_answer_exits_1_and_leaves_the_file_exactly_as_it_was(
+    root: Path, stub_atlas: Path, monkeypatch: pytest.MonkeyPatch, name: str, existing: bool
+) -> None:
+    _search_fails_and_leaves_the_file(
+        root, stub_atlas, monkeypatch, CONTENT_FAILURES[name], existing, 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("fetch", "code"),
+    [
+        (_Boom(PubMedUnavailable("PubMed answered HTTP 503 Service Unavailable")), 75),
+        (_Boom(PubMedUnavailable("could not reach PubMed: TimeoutError")), 75),
+        (_Boom(urllib.error.URLError("down")), 75),
+        (_Boom(PubMedError("PubMed answered HTTP 400 Bad Request")), 1),
+        (_Boom(None, b"<html>"), 1),
+    ],
+    ids=["http-503", "timeout", "url-error", "http-400", "html-body"],
+)
+def test_abstracts_and_add_publication_tell_an_outage_from_an_unusable_answer(
+    root: Path,
+    stub_atlas: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fetch: Callable[[str], bytes],
+    code: int,
+) -> None:
+    _seed_triage(root)
+    publications = root / "curation" / "publications.yaml"
+    before = publications.read_bytes()
+    _install(monkeypatch, fetch)
+
+    shown = _run(stub_atlas, root, "abstracts", "TBX5")
+    added = _run(
+        stub_atlas, root, "add-publication", "333", "--study-type", "gwas", "--reading", "r"
+    )
+
+    assert shown.exit_code == code, shown.stdout
+    assert added.exit_code == code, added.stdout
+    assert publications.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -488,7 +555,7 @@ def test_abstracts_filters_by_decision(
         (["111", "--study-type", "gwas"], 1, FakePubMed(papers("111"))),
         (["333", "--study-type", "not_a_type"], 2, FakePubMed(papers("333"))),
         (["abc", "--study-type", "gwas"], 2, FakePubMed(papers("333"))),
-        (["333", "--study-type", "gwas"], 1, _Boom(urllib.error.URLError("down"))),
+        (["333", "--study-type", "gwas"], 75, _Boom(urllib.error.URLError("down"))),
         (["999", "--study-type", "gwas"], 1, FakePubMed(papers("333"))),
         # The reading is required, and a blank one is no reading.
         (["333", "--study-type", "gwas", "--reading", "  "], 2, FakePubMed(papers("333"))),

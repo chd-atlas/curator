@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 
 from chd_curator import cli
 from chd_curator.cli import app
+from chd_curator.pubmed import PubMedError, PubMedUnavailable
 from chd_curator.triage import (
     NO_ABSTRACT,
     NO_RECORD,
@@ -376,6 +377,43 @@ def _apply(stub: Path, root: Path, decisions: Path) -> Any:
             str(stub),
         ],
     )
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (PubMedUnavailable("PubMed answered HTTP 500 Server Error"), 75),
+        (PubMedUnavailable("PubMed answered HTTP 429 Too Many Requests"), 75),
+        (PubMedUnavailable("could not reach PubMed: URLError"), 75),
+        (PubMedError("PubMed answered HTTP 400 Bad Request"), 1),
+        (PubMedError("PubMed returned a response that is not JSON"), 1),
+    ],
+    ids=["http-500", "http-429", "unreachable", "http-400", "not-json"],
+)
+def test_triage_requests_exits_75_for_a_pubmed_outage_and_1_for_an_unusable_answer(
+    root: Path,
+    stub_atlas: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    code: int,
+) -> None:
+    def broken(url: str) -> bytes:
+        raise failure
+
+    monkeypatch.setattr(cli, "_fetch", broken)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    out = tmp_path / "req.jsonl"
+
+    result = runner.invoke(
+        app,
+        ["triage-requests", "HOS", "--out", str(out), "--root", str(root),
+         "--atlas-cli", str(stub_atlas)],
+    )  # fmt: skip
+
+    assert result.exit_code == code, result.output
+    assert "PubMed" in result.output
+    assert not out.exists()
 
 
 def test_triage_requests_writes_one_request_per_pending_hit(

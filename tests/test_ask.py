@@ -153,6 +153,95 @@ def test_three_invalid_answers_write_an_error_row_and_exit_1(tmp_path: Path) -> 
     assert ok.exit_code == 0 and "failed 1 (PMID:91000001)" in ok.output
 
 
+def _cli_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[Any]], *flags: str
+) -> Any:
+    """`chd-curator ask` over a fake site; the backoff sleeps are skipped."""
+    real = ask_module.ask
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **k: real(*a, **k, sleep=lambda _s: None))
+    site = tmp_path / "site.yaml"
+    site.write_text(
+        "roles:\n  triage-screen:\n    id: t\n    kind: fake\n    model: m\n"
+        "    context_tokens: 100000\n    concurrency: 1\n    settings:\n"
+        f"      answers: {json.dumps(answers)}\n"
+    )
+    args = ["--role", "triage-screen", "--requests", str(requests_file(tmp_path, list(answers))),
+            "--answers", str(tmp_path / "answers.jsonl"), "--site", str(site),
+            "--root", str(RULES_ROOT), "--shadow"]  # fmt: skip
+    return runner.invoke(app, ["ask", *args, *flags])
+
+
+TRANSIENT = [{"transient": True}] * 4  # the first attempt and the three backoffs all fail
+REFUSED = ["x", "y", "z", "w"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "flags", "code"),
+    [
+        ({"PMID:1": TRANSIENT}, (), 75),
+        ({"PMID:1": TRANSIENT, "PMID:2": TRANSIENT}, (), 75),
+        ({"PMID:1": TRANSIENT, "PMID:2": REFUSED}, (), 1),
+        ({"PMID:1": REFUSED}, (), 1),
+        ({"PMID:1": TRANSIENT, "PMID:2": [{"error": "HTTP 400: nope"}]}, (), 1),
+        ({"PMID:1": TRANSIENT, "PMID:2": [triage("PMID:2")]}, (), 75),
+        ({"PMID:1": TRANSIENT, "PMID:2": REFUSED}, ("--allow-errors",), 0),
+        ({"PMID:1": TRANSIENT}, ("--allow-errors",), 0),
+    ],
+    ids=[
+        "all-transient",
+        "two-transient",
+        "transient-and-refused",
+        "refused-only",
+        "transient-and-backend-error",
+        "transient-and-answered",
+        "allow-errors-mixed",
+        "allow-errors-transient",
+    ],
+)
+def test_ask_exits_75_only_when_every_error_row_is_an_outage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: dict[str, list[Any]],
+    flags: tuple[str, ...],
+    code: int,
+) -> None:
+    result = _cli_ask(tmp_path, monkeypatch, answers, *flags)
+    assert result.exit_code == code, result.output
+    rows = [json.loads(x) for x in (tmp_path / "answers.jsonl").read_text().splitlines()]
+    # The answers-row shape is unchanged: an outage is told by the exit code alone.
+    assert all(set(r) <= {"key", "error", "attempts", "usage", "seconds", "parsed", "model_key",
+                          "input_digest", "rules_digest", "meta"} for r in rows)  # fmt: skip
+
+
+def test_claude_version_timing_out_is_an_outage_not_a_configuration_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from chd_curator.backends import claude_code
+
+    for name in ("SLURM_JOB_ID", "LSB_JOBID", "PBS_JOBID"):
+        monkeypatch.delenv(name, raising=False)
+
+    def hang(*_a: object, **_k: object) -> None:
+        raise subprocess.TimeoutExpired("claude", 60)
+
+    monkeypatch.setattr(claude_code.subprocess, "run", hang)
+    site = tmp_path / "site.yaml"
+    site.write_text(
+        "roles:\n  triage-check:\n    id: cc\n    kind: claude_code\n"
+        "    model: claude-haiku-5-5\n    context_tokens: 100000\n    concurrency: 1\n"
+    )
+    result = runner.invoke(
+        app,
+        ["ask", "--role", "triage-check", "--requests", str(requests_file(tmp_path, [PMID])),
+         "--answers", str(tmp_path / "a.jsonl"), "--site", str(site), "--root", str(RULES_ROOT)],
+    )  # fmt: skip
+    assert result.exit_code == 75, result.output
+    assert "timed out" in result.output
+    assert not (tmp_path / "a.jsonl").exists()
+
+
 def test_the_retry_carries_the_validators_errors_verbatim(tmp_path: Path) -> None:
     bad = triage(decision="excluded", reason="none")
     b = spec({PMID: [bad, triage()]})
@@ -865,7 +954,45 @@ def test_claude_code_that_cannot_run_here_exits_2_before_any_call(
             False)  # fmt: skip
     expected = {"no claude": "not found", "version fails": "--version failed"}.get(problem, problem)
     assert expected in str(info.value)
+    assert type(info.value) is AskUsageError  # exit 2, never the outage class (exit 75)
     assert not log.exists() and not (tmp_path / "a.jsonl").exists()
+
+
+@pytest.mark.parametrize("problem", ["no claude", "version fails"])
+def test_a_missing_or_unrunnable_claude_still_exits_2_through_the_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Only a *timeout* of `claude --version` is an outage (75); the rest of the preflight is 2.
+    A 401 or 403 cannot arise here: neither preflight sends an HTTP request."""
+    import os
+    import sys
+
+    fakes = HERE / "fakes"
+    path = os.environ["PATH"]
+    if problem == "no claude":
+        path = os.pathsep.join(
+            p for p in path.split(os.pathsep) if not (Path(p) / "claude").exists()
+        )
+    else:
+        path = f"{fakes}{os.pathsep}{path}"
+        monkeypatch.setenv("STUB_VERSION_EXIT", "1")
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("CLAUDE_STUB_PYTHON", sys.executable)
+    monkeypatch.setenv("STUB_LOG", str(tmp_path / "log.json"))
+    for name in ("SLURM_JOB_ID", "LSB_JOBID", "PBS_JOBID"):
+        monkeypatch.delenv(name, raising=False)
+    site = tmp_path / "site.yaml"
+    site.write_text(
+        "roles:\n  triage-check:\n    id: cc\n    kind: claude_code\n"
+        "    model: claude-haiku-5-5\n    context_tokens: 100000\n    concurrency: 1\n"
+    )
+    result = runner.invoke(
+        app,
+        ["ask", "--role", "triage-check", "--requests", str(requests_file(tmp_path, [PMID])),
+         "--answers", str(tmp_path / "a.jsonl"), "--site", str(site), "--root", str(RULES_ROOT)],
+    )  # fmt: skip
+    assert result.exit_code == 2, result.output
+    assert not (tmp_path / "a.jsonl").exists()
 
 
 def test_a_refused_credential_stops_the_run_and_exits_2(tmp_path: Path) -> None:

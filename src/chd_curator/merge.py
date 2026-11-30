@@ -11,7 +11,8 @@ never a finding whose id lies past the counter, and it leaves ``merge.json`` in 
 makes a re-run refuse until the curator removes it.
 
 Exit codes: 2 is every refusal, including a curated file that is missing, malformed or not UTF-8;
-1 is a PubMed failure or an ``OSError`` while reading or writing a file. A backfill fills the
+75 is PubMed unreachable or answering HTTP 429 or 5xx; 1 is any other PubMed failure or an
+``OSError`` while reading or writing a file. A backfill fills the
 declared fields a finding lacks and never rewrites a filled one.
 
 ``append_numbered`` is pure (bytes and mappings in, bytes and mappings out) so a command that
@@ -298,7 +299,8 @@ def merge_run(
     run's own symbol). `study_types` maps ``PMID:n`` to a study type for a paper the reader left
     without one. Raises :class:`MergeError` (or ``RunFormatError``, ``DiffError``, ``RecordError``,
     ``WriteRefused`` from the files it reads and writes) before any write, and
-    ``pubmed.PubMedError`` or ``OSError`` for the failures that exit 1.
+    ``pubmed.PubMedError`` (``PubMedUnavailable``, exit 75, for an outage) or ``OSError`` for the
+    failures that exit 1.
     """
     curated = read_curated(root, run, approved or run.symbol)
     schema: Any = curated.lit_validator.schema

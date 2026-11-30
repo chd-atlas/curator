@@ -58,7 +58,8 @@ uses no judgment, so any agent or person can run it.
 - Never edit `searches` or any `pmid` or `search` value by hand.
 - Never run this for a gene outside the publication gate: the command refuses it with
   exit 2.
-- If the command exits 1 (PubMed or the network failed, or the existing file could not be
-  read) or 2 (a bad argument, the atlas refused the symbol, or the write was refused: the
+- If the command exits 75 (PubMed unreachable, or answering HTTP 429 or 5xx: an outage, not
+  a fault in the record), exits 1 (PubMed answered something unusable, or the existing file
+  could not be read) or 2 (a bad argument, the atlas refused the symbol, or the write was refused: the
   schema, a YAML anchor or alias, an approval, or the file changed while the search ran),
   it wrote nothing. The error line says which. Report it; do not retry in a loop.

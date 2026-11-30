@@ -10,8 +10,11 @@ Schema first.
 
 Exit codes: 2 for bad arguments, an atlas that refused or could not be asked, a gene
 outside the publication gate, or a write the write path refused (a schema, an
-anchor, an approval, or a file that changed since it was read); 1 for PubMed
-failing, the network, or a file that cannot be read. For ``synthesis`` an unreadable or
+anchor, an approval, or a file that changed since it was read); 75 when a service is
+unreachable or answers HTTP 429 or 5xx (PubMed, VariantValidator, a model gateway: an
+outage, which a pipeline reads as infrastructure, not content); 1 for PubMed answering
+something unusable (not JSON, a count that moved, no record for a PMID) or a file that
+cannot be read. For ``synthesis`` an unreadable or
 refused ``--draft`` exits 2, and a literature file that is not valid YAML exits 1, as for
 ``search`` and ``diff --mark-verified``.
 """
@@ -68,7 +71,7 @@ from chd_curator.decisions import ExportError, decisions_from_export
 from chd_curator.diff import DiffError, diff_findings, parse_findings_file, stripped
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.hgvs import names_a_residue, protein_key, same_protein_change, three_letter
-from chd_curator.pubmed import Fetch, PubMedError, urllib_fetch
+from chd_curator.pubmed import Fetch, PubMedError, PubMedUnavailable, urllib_fetch
 from chd_curator.quotes import LONG_QUOTE_WORDS, check_quotes, write_quotes
 from chd_curator.records import (
     ApprovedSynthesis,
@@ -105,6 +108,11 @@ _vv_fetch: variantvalidator.Fetch = variantvalidator.urllib_fetch
 _get: sources.Get = sources.urllib_get
 
 _DECISIONS = ("pending", "included", "excluded")
+
+
+# An outage: a network service unreachable or answering 429/5xx. A pipeline reads 75 as
+# infrastructure and 1 as content, so only a failure of the service itself may carry it.
+EXIT_OUTAGE: Final = 75
 
 
 def _fail(message: str, code: int) -> typer.Exit:
@@ -176,7 +184,9 @@ def search(
         content, search_id, new_hits = with_search(
             existing, gene=answer.gene, query=answer.query, run_on=when, hits=hits, pmids=pmids
         )
-    except (PubMedError, urllib.error.URLError, RecordError, OSError) as exc:
+    except (PubMedUnavailable, urllib.error.URLError) as exc:
+        raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
+    except (PubMedError, RecordError, OSError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +225,9 @@ def abstracts(
         ]
         titles = pubmed.efetch_abstracts(pmids, _fetch, api_key=key)
         meta = pubmed.esummary(pmids, _fetch, api_key=key)
-    except (PubMedError, urllib.error.URLError, RecordError, OSError, KeyError) as exc:
+    except (PubMedUnavailable, urllib.error.URLError) as exc:
+        raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
+    except (PubMedError, RecordError, OSError, KeyError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
     for pmid in pmids:
         found = titles.get(pmid)
@@ -272,7 +284,9 @@ def add_publication(
         if found is None:
             raise PubMedError(f"PubMed returned no record for PMID:{digits}")
         content = with_publication(existing, pubmed.publication_record(found, study_type), reading)
-    except (PubMedError, urllib.error.URLError, RecordError, OSError) as exc:
+    except (PubMedUnavailable, urllib.error.URLError) as exc:
+        raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
+    except (PubMedError, RecordError, OSError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
     try:
         write_publications(path, content, validator, expected=existing)
@@ -663,7 +677,9 @@ def normalise(
     records the run. Never touches an approval or verified_by. A variant VariantValidator
     answers 404 for is refused alone. With --run, writes <run>/normalise.json, one entry per
     variant asked or skipped, after the curated file when one is written (and refuses, exit 2,
-    a run that already holds one).
+    a run that already holds one). Exit 75, nothing written, when VariantValidator is
+    unreachable or answers HTTP 429 or 5xx; exit 1, nothing written, for an answer it cannot
+    use (no metadata, versions that changed during the run).
     """
     _require_root(root)
     try:
@@ -735,6 +751,8 @@ def normalise(
                 result, seen = variantvalidator.place(
                     description, mane.transcript, _vv_fetch, mane.strand
                 )
+            except variantvalidator.VariantValidatorUnavailable as exc:
+                raise _fail(f"{exc}; nothing was written", EXIT_OUTAGE) from None
             except variantvalidator.VariantValidatorError as exc:
                 raise _fail(f"{exc}; nothing was written", 1) from None
             if seen is not None:  # a 404 carries no versions
@@ -942,8 +960,9 @@ def texts(
     was one (not when that text came from a supplied PDF since changed or gone), or a
     supplement source, with an earlier supplement file missing and nothing gained (a full text
     where there was none, or a new or changed supplied PDF); a fetch that gained replaces the
-    earlier one, and a line names the earlier files not carried over. Exit 1 when PubMed fails
-    or has no record for a PMID, a paper's fetch.json is unusable, a supplied PDF cannot be read
+    earlier one, and a line names the earlier files not carried over. Exit 75 when PubMed is
+    unreachable or answers HTTP 429 or 5xx. Exit 1 when PubMed answers something unusable or
+    has no record for a PMID, a paper's fetch.json is unusable, a supplied PDF cannot be read
     or a file cannot be written; exit 2 for an unknown gene, a missing or malformed literature
     file, a bad run name or a run that already holds a texts.json (nothing is requested then).
     """
@@ -1091,10 +1110,11 @@ def merge(
     excluded paper's triage entry is set to excluded. A backfill run fills the declared fields of
     existing findings that lack them, and never rewrites a filled field. Exit 2, nothing
     written, for every refusal found before the first write: an inconsistent batch, an already
-    merged run, a curated file that is missing, malformed or not UTF-8. Exit 1 when PubMed fails
-    or an OS error occurs while reading or writing a file. A curated file that changes between
-    the merge reading and writing it is refused at the write (exit 2), naming the files already
-    written, which stay.
+    merged run, a curated file that is missing, malformed or not UTF-8. Exit 75 when PubMed is
+    unreachable or answers HTTP 429 or 5xx (nothing written). Exit 1 when PubMed answers
+    something unusable or has no record for a PMID, or an OS error occurs while reading or
+    writing a file. A curated file that changes between the merge reading and writing it is
+    refused at the write (exit 2), naming the files already written, which stay.
     """
     _require_root(root)
     given: dict[str, str] = {}
@@ -1119,7 +1139,9 @@ def merge(
         WriteRefused,
     ) as exc:
         raise _fail(_redact(str(exc), key), 2) from None
-    except (PubMedError, urllib.error.URLError, OSError) as exc:
+    except (PubMedUnavailable, urllib.error.URLError) as exc:
+        raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
+    except (PubMedError, OSError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
     typer.echo(line)
 
@@ -1774,8 +1796,9 @@ def triage_requests_command(
 ) -> None:
     """Write one `ask` request per pending triage entry: `{key: PMID:n, gene, inputs: {gene, hit}}`.
 
-    `hit` is the block `abstracts` prints for that PMID, fetched from PubMed (network). Exit 1
-    for PubMed failing or a missing literature file, 2 for a bad argument or a symbol the atlas
+    `hit` is the block `abstracts` prints for that PMID, fetched from PubMed (network). Exit 75
+    for PubMed unreachable or answering HTTP 429 or 5xx, 1 for PubMed answering something
+    unusable or a missing literature file, 2 for a bad argument or a symbol the atlas
     refuses. Writes no approval.
     """
     _require_root(root)
@@ -1786,7 +1809,9 @@ def triage_requests_command(
     key = _api_key()
     try:
         count = triage_module.triage_requests(root, approved, out, fetch=_fetch, api_key=key)
-    except (triage_module.TriageError, OSError) as exc:
+    except triage_module.TriageError as exc:
+        raise _fail(_redact(str(exc), key), exc.code) from None
+    except OSError as exc:
         raise _fail(_redact(str(exc), key), 1) from None
     typer.echo(f"wrote {count} triage request(s) for {approved} to {out}")
 
@@ -1888,13 +1913,16 @@ def ask_command(
     attempts, usage, seconds, model_key, input_digest, rules_digest, meta}` or `{key, error,
     attempts, usage, seconds}`. Prints one summary line: requests the model answered, requests
     answered from the cache, requests with an error row (their keys), and the tokens (as
-    `report` counts them). Exit 0 when every request has an answer (or with `--allow-errors`); 1
-    when a request has an error row; 2 for a bad argument, request, site, run, a model the
-    register does not qualify for the role (unless `--shadow`, which only triage-screen takes)
-    or a configuration that would fail every request (an unset `key_env` variable; for
-    claude_code a cluster job variable or a failing `claude --version`; a missing replay
-    `dir`), before any call; and 2 when an HTTP 401 or 403 stopped the run, after writing an
-    error row for every request not asked. Writes no approval: it writes answers, and with
+    `report` counts them). Exit 0 when every request has an answer (or with `--allow-errors`); 75
+    when a request has an error row and every error row is one whose transient errors (backend
+    unreachable, HTTP 429 or 5xx) outlasted the backoff; 1 when any other request has an error
+    row (a refused answer, a context overflow, a crash); 2 for a bad argument, request, site,
+    run, a model the register does not qualify for the role (unless `--shadow`, which only
+    triage-screen takes) or a configuration that would fail every request (an unset `key_env`
+    variable; for claude_code a cluster job variable or a `claude` that cannot be run; a
+    missing replay `dir`), before any call (75, not 2, when `claude --version` times out: an
+    outage); and 2 when an HTTP 401 or 403 stopped the run, after writing an error row for
+    every request not asked. Writes no approval: it writes answers, and with
     `--validate check-batch` the batch's contract files under the run directory.
     """
     _require_root(root)
@@ -1916,6 +1944,8 @@ def ask_command(
             shadow,
             atlas_cli=atlas_cli,
         )
+    except ask_module.AskOutage as exc:
+        raise _fail(str(exc), EXIT_OUTAGE) from None
     except (SiteError, register_mod.RegisterError, ask_module.AskUsageError) as exc:
         raise _fail(str(exc), 2) from None
     except OSError as exc:
@@ -1928,7 +1958,9 @@ def ask_command(
         f"tokens {tokens}{extra}"
     )
     if summary.failed and not allow_errors:
-        raise typer.Exit(code=1)
+        # 75 only when every error row is an outage; one refused answer makes it content.
+        outage = summary.transient_failed == len(summary.failed)
+        raise typer.Exit(code=EXIT_OUTAGE if outage else 1)
 
 
 @app.command("report")
