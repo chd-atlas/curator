@@ -827,22 +827,23 @@ chd-curator qualify triage TBX5 --screen screen-ans.jsonl --check check-ans.json
 
 A model fills `triage-screen` only after it passes in its place in the hybrid. `qualify triage`
 takes a gene's approved curation as the gold (each decided hit's final decision and the number of
-approved findings citing it), reads the screen's and the check's `ask` answers over the gold's hits (repeat `--check` for each
-check round, in order; a key answered differently in two rounds exits 2),
-and runs `triage-combine`'s own rules (the check over the risky classes, the audit sample seeded
-by `--run`, every unanswered hit). The verdict is PASS when no hit with approved findings is
-lost, FAIL otherwise (the lost PMIDs are named), and INCOMPLETE when the check owes hits it has not
-answered. The score line gives the hits with approved findings, how many the screen included alone,
-how many hits went to the check before the audit and how many were audited. For a PASS or FAIL it
-prints the register entry to propose, as YAML (its backend and model key from `--site`'s
-`triage-screen` role, transport settings left out; its rules digest from the answers, which must
-carry exactly one; a warning on stderr when the answers' model key is not the site's). A finding
-whose approval the atlas reports void is not counted. The screen's answers must cover exactly the
-gene's decided triage hits: a key outside them, or a decided hit with no row at all (an error
-row counts as a row), exits 2, because the score is defined over the gold's hits. Give `--requests` (the file `triage-requests` wrote) to route a hit PubMed had no
-record or abstract for to the check, as `triage-combine` does; without it a line says thin-hit
-routing was not applied. Exit 0 for PASS and FAIL, 1 for INCOMPLETE, 2 for an unreadable file, site
-or gold. It writes nothing: no register entry, no approval.
+approved findings citing it), reads the screen's and the check's `ask` answers over the gold's
+hits (repeat `--check` for each check round, in order; a key answered differently in two rounds
+exits 2), and runs `triage-combine`'s own rules (the check over the risky classes, the audit
+sample seeded by `--run`, every unanswered hit). The verdict is PASS when no hit with approved
+findings is lost, FAIL otherwise (the lost PMIDs are named), and INCOMPLETE when the check owes
+hits it has not answered. The score line gives the hits with approved findings, how many the
+screen included alone, how many hits went to the check before the audit and how many were audited.
+For a PASS or FAIL it prints the register entry to propose, as YAML (its backend and model key
+from `--site`'s `triage-screen` role, transport settings left out; its rules digest from the
+answers, which must carry exactly one; a warning on stderr when the answers' model key is not the
+site's). A finding whose approval the atlas reports void is not counted. The screen's answers must
+cover exactly the gene's decided triage hits: a key outside them, or a decided hit with no row at
+all (an error row counts as a row), exits 2, because the score is defined over the gold's hits.
+Give `--requests` (the file `triage-requests` wrote) to route a hit PubMed had no record or
+abstract for to the check, as `triage-combine` does; without it a line says thin-hit routing was
+not applied. Exit 0 for PASS and FAIL, 1 for INCOMPLETE, 2 for an unreadable file, site or gold.
+It writes nothing: no register entry, no approval.
 
 ### Running a writing step in a scratch root
 
