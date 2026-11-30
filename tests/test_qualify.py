@@ -8,7 +8,7 @@ holds the benchmark's decisions and counts only (its README says where from).
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -346,10 +346,11 @@ def test_screen_answers_that_disagree_on_the_rules_exit_2(tmp_path: Path) -> Non
     assert again.exit_code == 2 and "rules_digest" in again.output
 
 
-def _args(tmp_path: Path, *extra: str) -> list[str]:
+def _args(tmp_path: Path, *extra: str, checks: Sequence[Path] | None = None) -> list[str]:
+    first = [tmp_path / "check.jsonl"] if checks is None else list(checks)
     return [
         "qualify", "triage", "ABC1", "--screen", str(tmp_path / "screen.jsonl"),
-        "--check", str(tmp_path / "check.jsonl"), "--run", "r1",
+        *[arg for path in first for arg in ("--check", str(path))], "--run", "r1",
         "--gold-root", str(tmp_path / "atlas"), "--site", str(tmp_path / "site.yaml"), *extra,
     ]  # fmt: skip
 
@@ -426,7 +427,33 @@ def test_qualify_reads_every_check_round_and_refuses_rounds_that_disagree(tmp_pa
     both = runner.invoke(app, _args(tmp_path, "--check", str(second)))
     assert both.exit_code == 0, both.output
     assert "INCOMPLETE" not in both.output and "entries:" in both.output
-    _rows(second, {"PMID:3": inc("PMID:3")})
-    _rows(first, {"PMID:3": exc("PMID:3", "not_chd")})
-    clash = runner.invoke(app, _args(tmp_path, "--check", str(second)))
+    # The clashing rounds go to new files; the two fixtures above are left as they were.
+    fixtures = (first.read_bytes(), second.read_bytes())
+    agree, differ = tmp_path / "clash-agree.jsonl", tmp_path / "clash-differ.jsonl"
+    _rows(agree, {"PMID:3": exc("PMID:3", "not_chd")})
+    _rows(differ, {"PMID:3": inc("PMID:3")})
+    clash = runner.invoke(app, _args(tmp_path, checks=[agree, differ]))
     assert clash.exit_code == 2 and "PMID:3" in clash.output
+    assert (first.read_bytes(), second.read_bytes()) == fixtures
+
+
+def test_the_same_check_file_given_twice_is_no_clash(tmp_path: Path) -> None:
+    """`merge_check_answers` accepts an identical repeat, so naming a file twice (a shell glob
+    that matched it as well as a copy) scores exactly as naming it once."""
+    once, _ = _run(tmp_path)
+    check = tmp_path / "check.jsonl"
+    twice = runner.invoke(app, _args(tmp_path, checks=[check, check]))
+    assert once.exit_code == 0 and twice.exit_code == 0, twice.output
+    assert twice.output == once.output
+
+
+def test_the_proposed_entry_joins_every_check_files_model_key(tmp_path: Path) -> None:
+    """cli's `set().union(...)` over the check files: one file's keys alone would name only one
+    of the two models that checked the screen."""
+    _run(tmp_path)
+    one, two = tmp_path / "check-one.jsonl", tmp_path / "check-two.jsonl"
+    _rows(one, {"PMID:3": exc("PMID:3", "not_chd")}, model_key="zz-check-b")
+    _rows(two, {"PMID:3": exc("PMID:3", "not_chd")}, model_key="aa-check-a")
+    result = runner.invoke(app, _args(tmp_path, checks=[one, two]))
+    assert result.exit_code == 0, result.output
+    assert "with check aa-check-a, zz-check-b, audit seed" in _entry(result)["note"]
