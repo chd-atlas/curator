@@ -31,7 +31,7 @@ measured here). On an older version, add the marketplace first:
 
 ## Run
 
-Exit status, for every command: 0 done; 1 a runtime failure or a content refusal (an answer a service gave that curator cannot use); 2 a bad argument or an input file the command was told to use, an unknown gene, a configuration, an unqualified model, or a write the atlas's checks refuse (a schema error, an anchor, an approval changed, a file changed since it was read); 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model backend still failing after `ask`'s backoff (a gateway unreachable or answering HTTP 429 or 5xx, or a claude_code call timing out). A pipeline can read 75 as infrastructure and 1 as content. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
+Exit status, for every `chd-curator` command: 0 done; 1 a runtime failure or a content refusal (for example an answer a service gave that curator cannot use); 2 a bad argument or an input file the command was told to use, an unknown gene, a configuration (except setting both `CHD_CURATOR_HTTP_CASSETTE` and `CHD_CURATOR_HTTP_RECORD`, the test-only HTTP cassette variables: that `HttpConfigError` is not caught and stops with a traceback, exit 1), an unqualified model, or a write the atlas's checks refuse (a schema error, an anchor, an approval changed, a file changed since it was read); 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model backend still failing after `ask`'s backoff (a gateway unreachable or answering HTTP 429 or 5xx; a claude_code call timing out, or the `claude` CLI reporting an API error of HTTP 429, 5xx or a failed connection; or the claude CLI version check timing out in `ask`'s preflight). A pipeline can read 75 as infrastructure and 1 as content for `chd-curator` commands; `serve-and-ask.sh` has its own exits, `ask`'s code, 2 for a bad argument or an interpreter that cannot import the chd_curator package, and 1 when its llama-server dies or is not healthy in time, which a caller maps to an outage itself. For claude_code the CLI retries inside each call before it reports (170 to 187 s per call, measured with claude 2.1.332), and `ask` then repeats the call after 5, 20 and 60 s, so an outage that persists takes up to four such calls before the request gets its error row. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
 
 Run from the root of an atlas checkout. `search`, `abstracts`, `texts`, `diff`, `normalise`, `synthesis`,
 `batch`, `merge`, `compare`, `assemble`, `check-batch`, `read-requests`, `triage-requests`,
@@ -130,7 +130,7 @@ the publisher page) with its outcome. The NCBI key is never written: a recorded 
 parameter dropped, and an attempt of a source that sent no request (efetch refusing an id that is
 not a PMC id) has the URL `""`. The command prints one summary line, after one line for each paper
 whose earlier directory was kept; its `R rejected` counts the supplements not read, as listed above.
-It exits 75 when PubMed is unreachable or answers HTTP 429 or 5xx (an outage, not content). It exits 1 when PubMed answers something it cannot use (not JSON, a count that moved) or no record for a PMID, a paper's `fetch.json` is unusable
+It exits 75 when PubMed is unreachable or answers HTTP 429 or 5xx (an outage, not content). It exits 1 when PubMed answers something it cannot use (not XML or not JSON, a record with no year) or no record for a PMID, a paper's `fetch.json` is unusable
 (the message names the file and `--refresh`, and the key, with its value when the value is wrong; a
 file that is not JSON or not a JSON object names no key), a supplied PDF cannot be read, or a file
 cannot be written; a source failing for one paper is recorded, not fatal. It exits 2 for an unknown
@@ -211,7 +211,7 @@ Publication from it; a paper with no year; a `shares_probands_with` that names n
 of the run nor one in the file; any file a write of it would refuse (the atlas's schema, an
 anchor, an approval changed); or a run that already has `merge.json`; a curated file that is missing, malformed or not UTF-8; or a
 backfill value for a declared field the finding already holds, equal or not. Exit 2 is every
-refusal. It exits 75, also with nothing written, when PubMed is unreachable or answers HTTP 429 or 5xx. It exits 1, also with nothing written, when PubMed answers something it cannot use (not JSON, a count that moved) or no record for a PMID,
+refusal. It exits 75, also with nothing written, when PubMed is unreachable or answers HTTP 429 or 5xx. It exits 1, also with nothing written, when PubMed answers something it cannot use (not JSON, a record with no year) or no record for a PMID,
 or an OS error occurs while a file is read or written. Exit 2 is "nothing written" for every
 refusal above, which are all found before the first write, except one: if a
 curated file changes between the merge reading it and writing it, the write is refused (exit 2)
@@ -639,7 +639,7 @@ re-approve it afterwards.
 Run `.venv/bin/chd-atlas validate` after each step.
 
 `NCBI_API_KEY` is optional, read from the environment only and never written to a file.
-`search`, `abstracts`, `texts`, `add-publication` and `normalise` need the network.
+`search`, `abstracts`, `add-publication`, `triage-requests`, `texts`, `merge` (when it adds a Publication) and `normalise` need the network.
 
 ### Keep reviews: the review archive
 
@@ -745,7 +745,7 @@ batch's contract files under the run directory and, if it refuses, puts every pa
 previous bytes, or no file), and retried
 at most twice with the errors appended. A model the register does not qualify, a repeated key and
 an input that does not fit the backend's context are refused, never truncated. Exit 0 when every
-request has an answer, 75 when one has an `error` row and every `error` row is a backend that stayed unreachable, answered HTTP 429 or 5xx or (claude_code) timed out through the backoff, 1 when any other has an `error` row (unless `--allow-errors`), 2 for a bad
+request has an answer, or with `--allow-errors`; otherwise 75 when every `error` row is a backend that stayed unreachable, answered HTTP 429 or 5xx or (claude_code) timed out or reported an API error of 429, 5xx or a failed connection through the backoff, else 1; 2 for a bad
 argument, an unqualified model (`--shadow` lifts that for `triage-screen` only) or a configuration
 that would fail every request (an unset or empty key variable, the one key_env names; for
 claude_code a cluster job variable, or a claude executable that does not report its version; a
@@ -866,7 +866,7 @@ mutable file the atlas has and a state lacks, exits 1 naming it. `export-state` 
 files, the run folder (when it exists) and the texts the run lists (when it has a `texts.json`) out
 as the state the next process starts from, and exits 1 naming any other file a step wrote under
 `curation/` or `local/`. `base` prints the
-checkout's digests of the three files and of each text folder (with `texts_digested: true`, which `package` requires of its `--base`: a base from an older curator is refused, exit 2, and is taken again), and its HEAD commit; it exits 2, naming each, when an interrupted `integrate` left a `.<name>.replaced` or `.<name>.integrate` folder among the texts, with the commands that finish it (nothing is removed for you); `package` writes `proposal/`, `run/`,
+checkout's digests of the three files and of each text folder (with `texts_digested: true`, which `package` requires of its `--base`: a base from an older curator is refused, exit 2, and is taken again), and its HEAD commit; it exits 2, naming each, when it finds a `.<name>.replaced` or `.<name>.integrate` folder among the texts, or one named like it; a real leftover of an interrupted `integrate` is named with the commands that finish it, a look-alike with a hint to inspect it (nothing is removed for you); `package` writes `proposal/`, `run/`,
 `texts/`, `review.html` (when the run has one) and `package.json`; `integrate` copies the proposal
 into the atlas only when the three files still have the digests the run started from, the run
 folder does not exist, no text folder changed in the atlas since the run started (one still at its
