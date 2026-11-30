@@ -708,3 +708,47 @@ def test_an_env_shebang_resolves_to_the_python_it_names_not_to_env(
     assert "/usr/bin/env" not in done.stderr
     assert done.returncode == 0, done.stderr
     assert beside.is_file()  # env named sh, not a python: the python beside the launcher
+
+
+def test_a_shebang_interpreter_is_taken_only_when_it_is_named_python(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """R-MS-5 says an interpreter is taken only when it is an executable named python*. The plain
+    branch tested the whole line for "python", so `#!<dir>/python3.12/bin/sh` (a shell under a
+    folder named python3.12) won; the env branch tested the basename for "python" anywhere, so
+    `ipython` won. Each must fall through to the python beside the resolved launcher."""
+    notpython = tmp_path / "python3.12" / "bin"
+    notpython.mkdir(parents=True)
+    _foreign_python(notpython / "sh")
+    plain_folder = tmp_path / "plain-bin"
+    plain_folder.mkdir()
+    plain = plain_folder / "chd-curator"
+    plain.write_text(f"#!{notpython / 'sh'}\nprint('unreachable')\n")
+    plain.chmod(0o755)
+    # the launcher itself cannot run (its shebang is the fake), so only the helpers are checked
+    plain_marker = tmp_path / "plain-beside"
+    _marker_python(plain_folder / "python", plain_marker)
+
+    done = _asked_on_system_path(tmp_path, kit, plain)
+
+    assert "cannot import chd_curator" not in done.stderr
+    assert plain_marker.is_file()  # the python beside the launcher, not the shell
+
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    _foreign_python(shim / "ipython")
+    env_folder = tmp_path / "env-bin"
+    env_folder.mkdir()
+    via_env = env_folder / "chd-curator"
+    via_env.write_text("#!/usr/bin/env ipython\nprint('unreachable')\n")
+    via_env.chmod(0o755)
+    env_marker = tmp_path / "env-beside"
+    _marker_python(env_folder / "python", env_marker)
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(via_env)
+    env["PATH"] = f"{shim}:{_SYSTEM_PATH}"
+
+    done = _run(tmp_path, env)
+
+    assert "cannot import chd_curator" not in done.stderr
+    assert env_marker.is_file()  # the python beside the launcher, not ipython

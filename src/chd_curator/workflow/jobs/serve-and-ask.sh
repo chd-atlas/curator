@@ -129,7 +129,7 @@ shebang_env_python() {
   for word in "${words[@]:1}"; do
     [[ "$word" == -* || "$word" == *=* ]] && continue
     found="$(command -v -- "$word" 2>/dev/null)" || return 1
-    [[ -x "$found" && "$(basename "$found")" == *python* ]] || return 1
+    [[ -x "$found" && "$(basename "$found")" == python* ]] || return 1
     printf '%s' "$found"
     return 0
   done
@@ -164,12 +164,14 @@ main() {
     # --user and uv tool launchers); (2) else the `python` beside the RESOLVED launcher, which
     # covers pip's long-path launcher (`#!/bin/sh` plus an exec line, so no shebang names a
     # python) and a moved venv; (3) else python3. A `#!/usr/bin/env python3` shebang is case (1)
-    # through `env`: the python `command -v` finds for the word env names (R-MS-5), only when it
-    # is an executable named python*; any other env target falls through to (2).
+    # through `env`: the python `command -v` finds for the word env names (R-MS-5). In both forms
+    # the interpreter is taken only when its BASENAME is python* (python, python3, python3.12), so
+    # a shell under a folder named python3.12 or an `ipython` falls through to (2).
     if [[ "$first" =~ ^#![[:space:]]*([^[:space:]]*/)?env([[:space:]]|$) ]]; then
       # An env shebang names its interpreter in the NEXT word, never in the first (R-MS-5).
       py="$(shebang_env_python "$first")" || py=""
-    elif [[ "$first" =~ ^#!.*python ]] && { py="${first#\#!}"; py="${py%% *}"; [[ -x "$py" ]]; }; then
+    elif [[ "$first" == '#!'* ]] && { py="${first#\#!}"; py="${py#"${py%%[![:space:]]*}"}"; py="${py%%[[:space:]]*}"; \
+         [[ "$(basename -- "$py")" == python* && -x "$py" ]]; }; then
       :
     else
       py=""
