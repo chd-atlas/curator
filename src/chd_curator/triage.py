@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import math
 import random
-import urllib.error
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
@@ -28,6 +27,7 @@ from jsonschema import Draft202012Validator
 
 from chd_curator import pubmed
 from chd_curator.atlas import schema_validator
+from chd_curator.exits import EXIT_OUTAGE
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.pubmed import PubMedError, PubMedUnavailable
 from chd_curator.records import RecordError, literature_path, load_round_trip, with_triage
@@ -96,9 +96,9 @@ def triage_requests(
         digits = [p.removeprefix("PMID:") for p in pending]
         titles = pubmed.efetch_abstracts(digits, fetch, api_key=api_key)
         meta = pubmed.esummary(digits, fetch, api_key=api_key)
-    except (PubMedError, urllib.error.URLError, RecordError, OSError, KeyError) as exc:
-        outage = isinstance(exc, (PubMedUnavailable, urllib.error.URLError))
-        raise TriageError(str(exc), 75 if outage else 1) from None
+    except (PubMedError, RecordError, OSError, KeyError) as exc:
+        outage = isinstance(exc, PubMedUnavailable)
+        raise TriageError(str(exc), EXIT_OUTAGE if outage else 1) from None
     rows = []
     for pmid, d in zip(pending, digits, strict=True):
         paper = meta.get(d)

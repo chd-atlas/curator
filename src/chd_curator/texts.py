@@ -57,13 +57,13 @@ import hashlib
 import json
 import re
 import shutil
-import urllib.error
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 from chd_curator import convert, pubmed, sources
+from chd_curator.exits import EXIT_OUTAGE
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.pubmed import Fetch
 from chd_curator.run import RUN_FORMAT, Attempt, RunPaths
@@ -844,7 +844,7 @@ def gather_papers(
         metas = pubmed.esummary(need, fetch, api_key=api_key)
     except (pubmed.PubMedError, OSError) as exc:
         message = str(exc)
-        code = 75 if isinstance(exc, (pubmed.PubMedUnavailable, urllib.error.URLError)) else 1
+        code = EXIT_OUTAGE if isinstance(exc, pubmed.PubMedUnavailable) else 1
         raise TextsError(message.replace(api_key, "***") if api_key else message, code) from None
     for digits in need:
         if digits not in abstracts or digits not in metas:

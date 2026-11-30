@@ -12,16 +12,18 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.request
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from ruamel.yaml import YAML
 from typer.testing import CliRunner, Result
 
-from chd_curator import cli
+from chd_curator import cli, pubmed
 from chd_curator.atlas import plain
 from chd_curator.cli import app
 from chd_curator.pubmed import PubMedError, PubMedUnavailable
@@ -61,7 +63,27 @@ def root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, fetch: Callable[[str], bytes]) -> None:
+class _Wire:
+    """A failure at the transport: the real `urllib_fetch` runs and classifies it.
+
+    A stub that raises `URLError` from `_fetch` bypasses that classification, and since
+    `HTTPError` subclasses `URLError` it would pass for any status, a 404 included.
+    """
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, fetch: Callable[[str], bytes] | _Wire) -> None:
+    if isinstance(fetch, _Wire):
+        failure = fetch.exc
+
+        def refuse(request: Any, timeout: float | None = None) -> Any:
+            raise failure
+
+        monkeypatch.setattr(urllib.request, "urlopen", refuse)
+        monkeypatch.setattr(pubmed, "_throttle", pubmed._Throttle(lambda: 0.0, lambda s: None))
+        fetch = pubmed.urllib_fetch
     monkeypatch.setattr(cli, "_fetch", fetch)
     monkeypatch.delenv("NCBI_API_KEY", raising=False)
 
@@ -185,14 +207,16 @@ def _count_changes(url: str) -> bytes:
 OUTAGES = {
     "pubmed-unavailable": _Boom(PubMedUnavailable("PubMed answered HTTP 500 Server Error")),
     "unreachable": _Boom(PubMedUnavailable("could not reach PubMed: URLError")),
-    "url-error": _Boom(urllib.error.URLError("no route")),
-    "http-429": _Boom(urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, None)),  # type: ignore[arg-type]
+    "url-error": _Wire(urllib.error.URLError("no route")),
+    "http-429": _Wire(urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, None)),  # type: ignore[arg-type]
 }
 
 # Content: PubMed answered, and the answer is not usable. The pipeline reads exit 1 as content.
 CONTENT_FAILURES = {
     "pubmed-error": _Boom(PubMedError("PubMed answered HTTP 400 Bad Request")),
     "html-body": _Boom(None, b"<html>Service unavailable</html>"),
+    # The other half of the 429 rule: a real 404 through `urllib_fetch` is content.
+    "http-404": _Wire(urllib.error.HTTPError("https://x", 404, "Not Found", {}, None)),  # type: ignore[arg-type]
     "count-changes": _count_changes,
 }
 
@@ -201,7 +225,7 @@ def _search_fails_and_leaves_the_file(
     root: Path,
     stub_atlas: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fetch: Callable[[str], bytes],
+    fetch: Callable[[str], bytes] | _Wire,
     existing: bool,
     code: int,
 ) -> Result:
@@ -252,7 +276,7 @@ def test_an_unusable_pubmed_answer_exits_1_and_leaves_the_file_exactly_as_it_was
     [
         (_Boom(PubMedUnavailable("PubMed answered HTTP 503 Service Unavailable")), 75),
         (_Boom(PubMedUnavailable("could not reach PubMed: TimeoutError")), 75),
-        (_Boom(urllib.error.URLError("down")), 75),
+        (_Wire(urllib.error.URLError("down")), 75),
         (_Boom(PubMedError("PubMed answered HTTP 400 Bad Request")), 1),
         (_Boom(None, b"<html>"), 1),
     ],
@@ -262,7 +286,7 @@ def test_abstracts_and_add_publication_tell_an_outage_from_an_unusable_answer(
     root: Path,
     stub_atlas: Path,
     monkeypatch: pytest.MonkeyPatch,
-    fetch: Callable[[str], bytes],
+    fetch: Callable[[str], bytes] | _Wire,
     code: int,
 ) -> None:
     _seed_triage(root)
@@ -555,7 +579,7 @@ def test_abstracts_filters_by_decision(
         (["111", "--study-type", "gwas"], 1, FakePubMed(papers("111"))),
         (["333", "--study-type", "not_a_type"], 2, FakePubMed(papers("333"))),
         (["abc", "--study-type", "gwas"], 2, FakePubMed(papers("333"))),
-        (["333", "--study-type", "gwas"], 75, _Boom(urllib.error.URLError("down"))),
+        (["333", "--study-type", "gwas"], 75, _Wire(urllib.error.URLError("down"))),
         (["999", "--study-type", "gwas"], 1, FakePubMed(papers("333"))),
         # The reading is required, and a blank one is no reading.
         (["333", "--study-type", "gwas", "--reading", "  "], 2, FakePubMed(papers("333"))),
@@ -577,7 +601,7 @@ def test_add_publication_refusals_leave_the_file_untouched(
     monkeypatch: pytest.MonkeyPatch,
     args: list[str],
     code: int,
-    fetch: Callable[[str], bytes],
+    fetch: Callable[[str], bytes] | _Wire,
 ) -> None:
     path = root / "curation" / "publications.yaml"
     before = path.read_bytes()

@@ -27,7 +27,6 @@ import os
 import re
 import shlex
 import subprocess
-import urllib.error
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -69,6 +68,7 @@ from chd_curator.atlas import (
 )
 from chd_curator.decisions import ExportError, decisions_from_export
 from chd_curator.diff import DiffError, diff_findings, parse_findings_file, stripped
+from chd_curator.exits import EXIT_OUTAGE
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.hgvs import names_a_residue, protein_key, same_protein_change, three_letter
 from chd_curator.pubmed import Fetch, PubMedError, PubMedUnavailable, urllib_fetch
@@ -108,11 +108,6 @@ _vv_fetch: variantvalidator.Fetch = variantvalidator.urllib_fetch
 _get: sources.Get = sources.urllib_get
 
 _DECISIONS = ("pending", "included", "excluded")
-
-
-# An outage: a network service unreachable or answering 429/5xx. A pipeline reads 75 as
-# infrastructure and 1 as content, so only a failure of the service itself may carry it.
-EXIT_OUTAGE: Final = 75
 
 
 def _fail(message: str, code: int) -> typer.Exit:
@@ -184,7 +179,7 @@ def search(
         content, search_id, new_hits = with_search(
             existing, gene=answer.gene, query=answer.query, run_on=when, hits=hits, pmids=pmids
         )
-    except (PubMedUnavailable, urllib.error.URLError) as exc:
+    except PubMedUnavailable as exc:
         raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
     except (PubMedError, RecordError, OSError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
@@ -225,7 +220,7 @@ def abstracts(
         ]
         titles = pubmed.efetch_abstracts(pmids, _fetch, api_key=key)
         meta = pubmed.esummary(pmids, _fetch, api_key=key)
-    except (PubMedUnavailable, urllib.error.URLError) as exc:
+    except PubMedUnavailable as exc:
         raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
     except (PubMedError, RecordError, OSError, KeyError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
@@ -284,7 +279,7 @@ def add_publication(
         if found is None:
             raise PubMedError(f"PubMed returned no record for PMID:{digits}")
         content = with_publication(existing, pubmed.publication_record(found, study_type), reading)
-    except (PubMedUnavailable, urllib.error.URLError) as exc:
+    except PubMedUnavailable as exc:
         raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
     except (PubMedError, RecordError, OSError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
@@ -1139,7 +1134,7 @@ def merge(
         WriteRefused,
     ) as exc:
         raise _fail(_redact(str(exc), key), 2) from None
-    except (PubMedUnavailable, urllib.error.URLError) as exc:
+    except PubMedUnavailable as exc:
         raise _fail(_redact(str(exc), key), EXIT_OUTAGE) from None
     except (PubMedError, OSError) as exc:
         raise _fail(_redact(str(exc), key), 1) from None
