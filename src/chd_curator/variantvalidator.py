@@ -45,7 +45,15 @@ Fetch = Callable[[str], bytes]
 
 
 class VariantValidatorError(Exception):
-    """VariantValidator could not be reached or its answer was not usable (exit 1 at the CLI)."""
+    """VariantValidator gave an answer that is not usable, or ``place`` was given a strand that is
+    not + or - (exit 1 at the CLI)."""
+
+
+class VariantValidatorUnavailable(VariantValidatorError):
+    """VariantValidator could not be reached, or answered HTTP 429 or 5xx: an outage (exit 75).
+
+    The client does not retry, so this is raised at the first failure.
+    """
 
 
 class NotFound(VariantValidatorError):
@@ -116,9 +124,11 @@ def urllib_fetch(request_url: str) -> bytes:
         message = f"VariantValidator answered HTTP {exc.code} {exc.reason}"
         if exc.code == 404:
             raise NotFound(message) from None
+        if exc.code == 429 or exc.code >= 500:
+            raise VariantValidatorUnavailable(message) from None
         raise VariantValidatorError(message) from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        raise VariantValidatorError(
+        raise VariantValidatorUnavailable(
             f"could not reach VariantValidator: {type(exc).__name__}"
         ) from None
 

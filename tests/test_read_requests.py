@@ -376,3 +376,32 @@ def test_a_relative_manifest_path_is_read_against_the_root_and_a_v010_absolute_o
         assert _requests(p, "judge", out)[0] == 0
         (row,) = _rows(out)
         assert f"--- file: {name} ---\n" in row["inputs"]["texts"]
+
+
+def test_a_text_named_by_its_real_path_is_inside_a_root_given_as_a_symlink(
+    tmp_path: Path, atlas_root: Path
+) -> None:
+    """A5: containment compared the name with the root as typed, so a root that is a symlink
+    refused a text named by the path the link leads to ("outside the root")."""
+    p = _batched(tmp_path, atlas_root)
+    sup = f"{p.root}/local/literature/texts/91000002/supplements/s1.txt"
+    _judge_manifest(p, "01", sup)
+    link = tmp_path / "root-link"
+    link.symlink_to(p.root, target_is_directory=True)
+    out = tmp_path / "j.jsonl"
+    result = runner.invoke(
+        app,
+        ["read-requests", "TBX5", "--run", "r1", "--role", "judge", "--root", str(link)]
+        + ["--out", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    (row,) = _rows(out)
+    assert f"--- file: {sup} ---\n" in row["inputs"]["texts"]
+    # The link does not widen the root: a path outside both is still refused.
+    _judge_manifest(p, "01", str(tmp_path / "elsewhere.txt"))
+    refused = runner.invoke(
+        app,
+        ["read-requests", "TBX5", "--run", "r1", "--role", "judge", "--root", str(link)]
+        + ["--out", str(out)],
+    )
+    assert refused.exit_code == 1 and "outside the root" in refused.output

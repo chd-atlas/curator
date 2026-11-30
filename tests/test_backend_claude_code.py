@@ -182,3 +182,79 @@ def test_a_timeout_is_transient_and_removes_the_directory(
         ask({"timeout_seconds": 1})
     cwd = Path(json.loads(stub.read_text())["cwd"])
     assert not cwd.exists()
+
+
+# Synthetic, shaped like claude 2.1.332's measured api_error output: the fields the controller
+# measured on 2026-11-30 (exit 1, one JSON object on stdout, empty stderr), and no other field.
+OUTAGE_SHAPES: dict[str, dict[str, Any]] = {
+    "connection": {
+        "is_error": True,
+        "terminal_reason": "api_error",
+        "api_error_status": None,
+        "api_error": "connection_failed",
+        "result": "API Error: Connection refused (ECONNREFUSED)",
+    },
+    "overloaded-529": {
+        "is_error": True,
+        "terminal_reason": "api_error",
+        "api_error_status": 529,
+        "api_error_type": "overloaded_error",
+        "result": "API Error: 529 Overloaded. This is a server-side issue.",
+    },
+    "server-500": {
+        "is_error": True,
+        "terminal_reason": "api_error",
+        "api_error_status": 500,
+        "api_error_type": "api_error",
+        "result": "API Error: 500 Internal server error.",
+    },
+    "rate-limit-429": {
+        "is_error": True,
+        "terminal_reason": "api_error",
+        "api_error_status": 429,
+        "result": "API Error: 429 Rate limited.",
+    },
+}
+
+
+@pytest.mark.parametrize("shape", sorted(OUTAGE_SHAPES))
+@pytest.mark.parametrize("exit_code", ["1", "0"])
+def test_an_api_outage_reported_by_claude_is_transient_whatever_its_exit_code(
+    stub: Path, monkeypatch: pytest.MonkeyPatch, shape: str, exit_code: str
+) -> None:
+    monkeypatch.setenv("STUB_EXIT", exit_code)
+    monkeypatch.setenv("STUB_REPLY", json.dumps(OUTAGE_SHAPES[shape]))
+    with pytest.raises(TransientError, match="API Error"):
+        ask()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"api_error_status": 401, "result": "API Error: 401 invalid credentials"},
+        {"api_error_status": 400, "result": "API Error: 400 Prompt is too long"},
+        {"api_error_status": None, "api_error": "something_unmeasured", "result": "API Error: x"},
+        {"terminal_reason": "completed", "api_error_status": 529, "result": "not an api error"},
+    ],
+    ids=["401", "400-too-long", "unmeasured-api-error", "other-terminal-reason"],
+)
+@pytest.mark.parametrize("exit_code", ["1", "0"])
+def test_any_other_claude_error_stays_a_backend_error(
+    stub: Path, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], exit_code: str
+) -> None:
+    body = {**OUTAGE_SHAPES["overloaded-529"], **fields}
+    monkeypatch.setenv("STUB_EXIT", exit_code)
+    monkeypatch.setenv("STUB_REPLY", json.dumps(body))
+    with pytest.raises(BackendError) as exc:
+        ask()
+    assert not isinstance(exc.value, TransientError)
+
+
+def test_a_failing_claude_with_no_json_stdout_stays_a_backend_error(
+    stub: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STUB_EXIT", "1")
+    monkeypatch.setenv("STUB_REPLY", "[1, 2]")
+    with pytest.raises(BackendError, match="claude exited 1") as exc:
+        ask()
+    assert not isinstance(exc.value, TransientError)

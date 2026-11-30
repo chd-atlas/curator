@@ -478,3 +478,277 @@ def test_the_image_atlas_wrapper_writes_no_bytecode_into_the_mounted_checkout(
     assert not list(src.parent.rglob("__pycache__"))
     dockerfile = (HERE.parent / "Dockerfile").read_text()
     assert re.search(r"^\s*PYTHONDONTWRITEBYTECODE=1\b", dockerfile, re.M)
+
+
+# ---- the interpreter the script runs its helpers with -------------------------------------------
+
+
+def _pip_launcher(folder: Path, interpreter: str) -> Path:
+    """A `chd-curator` written the way pip writes one for a long interpreter path: the shebang is
+    `#!/bin/sh` and the real interpreter is on the `'''exec'` line, so no `#!...python` line
+    names it. Run by sh it execs the interpreter on itself, which then runs the CLI."""
+    folder.mkdir()
+    path = folder / "chd-curator"
+    path.write_text(
+        "#!/bin/sh\n"
+        f"'''exec' {interpreter} \"$0\" \"$@\"\n"
+        "' '''\n"
+        "from chd_curator.cli import app\n"
+        "app()\n"
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _asked_with(
+    tmp_path: Path, kit: dict[str, str], launcher: Path
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    return _run(tmp_path, env)
+
+
+def test_the_helper_interpreter_is_the_one_beside_chd_curator_when_there_is_one(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """F6: pip's long-path launcher has `#!/bin/sh` for a shebang, so the shebang parse found no
+    interpreter and fell back to `python3`, which need not have chd_curator in it. The `python`
+    beside the launcher is the one that does."""
+    folder = tmp_path / "bin-with-python"
+    launcher = _pip_launcher(folder, sys.executable)
+    marker = tmp_path / "python-used"
+    python = folder / "python"
+    python.write_text(f'#!/bin/sh\necho used >> "{marker}"\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+
+    done = _asked_with(tmp_path, kit, launcher)
+
+    assert done.returncode == 0, done.stderr
+    assert marker.is_file()  # the helpers ran under the python beside the launcher
+
+
+def test_without_a_python_beside_chd_curator_the_shebang_names_the_interpreter(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """The fallback the script had before: no `python` in the launcher's folder, so its shebang
+    is read."""
+    folder = tmp_path / "bin-without-python"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text(f"#!{sys.executable}\nfrom chd_curator.cli import app\napp()\n")
+    launcher.chmod(0o755)
+    assert not (folder / "python").exists()
+
+    done = _asked_with(tmp_path, kit, launcher)
+
+    assert done.returncode == 0, done.stderr
+
+
+# No python3 of ours is on it, so a python3 fallback cannot pass by accident.
+_SYSTEM_PATH = "/usr/bin:/bin"
+
+
+def _marker_python(path: Path, marker: Path) -> Path:
+    """A `python` that records its use and then runs the test's own interpreter."""
+    path.write_text(f'#!/bin/sh\necho used >> "{marker}"\nexec "{sys.executable}" "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def _foreign_python(path: Path) -> Path:
+    """A `python` that is not ours: it fails, so any run under it is visible."""
+    path.write_text("#!/bin/sh\necho foreign python >&2\nexit 97\n")
+    path.chmod(0o755)
+    return path
+
+
+def _asked_on_system_path(
+    tmp_path: Path, kit: dict[str, str], launcher: Path
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    env["PATH"] = _SYSTEM_PATH
+    return _run(tmp_path, env)
+
+
+def test_a_symlinked_launcher_runs_the_helpers_under_the_python_beside_its_target(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """I1, the `uv tool` layout: `chd-curator` on PATH is a symlink into the tool's own venv, and
+    the folder holding the symlink has a `python` of its own that is not the venv's."""
+    real = tmp_path / "venv-bin"
+    target = _pip_launcher(real, sys.executable)
+    marker = tmp_path / "python-used"
+    _marker_python(real / "python", marker)
+    link = tmp_path / "local-bin"
+    link.mkdir()
+    (link / "chd-curator").symlink_to(target)
+    _foreign_python(link / "python")
+
+    done = _asked_on_system_path(tmp_path, kit, link / "chd-curator")
+
+    assert done.returncode == 0, done.stderr
+    assert marker.is_file()
+
+
+def test_a_shebang_that_names_a_python_wins_over_a_python_beside_the_launcher(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """I1, the pip `--user` layout: the shebang names the interpreter that has chd_curator, and
+    the folder also holds a `python` that does not."""
+    folder = tmp_path / "user-bin"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text(f"#!{sys.executable}\nfrom chd_curator.cli import app\napp()\n")
+    launcher.chmod(0o755)
+    _foreign_python(folder / "python")
+
+    done = _asked_on_system_path(tmp_path, kit, launcher)
+
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_shebang_interpreter_that_is_gone_falls_through_to_the_python_beside(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """A moved venv: the shebang names a python that is not there, so the one beside is used.
+    The launcher itself cannot run then, so `ask` fails; what is checked is that the helpers ran
+    under the python beside and the run got as far as the server."""
+    folder = tmp_path / "moved-bin"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text("#!/nonexistent/venv/bin/python\nprint('unreachable')\n")
+    launcher.chmod(0o755)
+    marker = tmp_path / "python-used"
+    _marker_python(folder / "python", marker)
+
+    done = _asked_on_system_path(tmp_path, kit, launcher)
+
+    assert marker.is_file()
+    assert "cannot import chd_curator" not in done.stderr
+    assert "server healthy" in done.stderr
+
+
+def test_no_python_anywhere_falls_back_to_python3(tmp_path: Path, kit: dict[str, str]) -> None:
+    folder = tmp_path / "bare-bin"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m chd_curator "$@"\n')
+    launcher.chmod(0o755)
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    marker = tmp_path / "python3-used"
+    _marker_python(shim / "python3", marker)
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    env["PATH"] = f"{shim}:{_SYSTEM_PATH}"
+
+    done = _run(tmp_path, env)
+
+    assert done.returncode == 0, done.stderr
+    assert marker.is_file()
+
+
+def test_an_interpreter_that_cannot_import_chd_curator_is_named_not_blamed_on_the_site(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """M2: the old message said the site needs settings.server_args, whatever had gone wrong."""
+    folder = tmp_path / "bare-bin"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    env["PATH"] = _SYSTEM_PATH
+
+    done = _run(tmp_path, env)
+
+    assert done.returncode == 2
+    assert "python3" in done.stderr and "cannot import chd_curator" in done.stderr
+    assert "settings.server_args" not in done.stderr
+
+
+def test_an_env_shebang_resolves_to_the_python_it_names_not_to_env(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """R-MS-5: `#!/usr/bin/env python3` cut at its first space gave `/usr/bin/env`, which is
+    executable, won, and failed the import check naming `env`. The python `env` would find on
+    PATH is the interpreter. When `env` names something that is not a python, the shebang names
+    no interpreter and the `python` beside the resolved launcher is used."""
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    marker = tmp_path / "python3-used"
+    _marker_python(shim / "python3", marker)
+    folder = tmp_path / "env-bin"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text("#!/usr/bin/env python3\nfrom chd_curator.cli import app\napp()\n")
+    launcher.chmod(0o755)
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    env["PATH"] = f"{shim}:{_SYSTEM_PATH}"
+
+    done = _run(tmp_path, env)
+
+    assert "/usr/bin/env" not in done.stderr
+    assert done.returncode == 0, done.stderr
+    assert marker.is_file()  # the helpers ran under the python3 that env resolves
+
+    beside = tmp_path / "beside-marker"
+    folder2 = tmp_path / "env-sh-bin"
+    folder2.mkdir()
+    sh_launcher = folder2 / "chd-curator"
+    sh_launcher.write_text(f'#!/usr/bin/env sh\nexec "{sys.executable}" -m chd_curator "$@"\n')
+    sh_launcher.chmod(0o755)
+    _marker_python(folder2 / "python", beside)
+
+    done = _asked_on_system_path(tmp_path, kit, sh_launcher)
+
+    assert "/usr/bin/env" not in done.stderr
+    assert done.returncode == 0, done.stderr
+    assert beside.is_file()  # env named sh, not a python: the python beside the launcher
+
+
+def test_a_shebang_interpreter_is_taken_only_when_it_is_named_python(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """R-MS-5 says an interpreter is taken only when it is an executable named python*. The plain
+    branch tested the whole line for "python", so `#!<dir>/python3.12/bin/sh` (a shell under a
+    folder named python3.12) won; the env branch tested the basename for "python" anywhere, so
+    `ipython` won. Each must fall through to the python beside the resolved launcher."""
+    notpython = tmp_path / "python3.12" / "bin"
+    notpython.mkdir(parents=True)
+    _foreign_python(notpython / "sh")
+    plain_folder = tmp_path / "plain-bin"
+    plain_folder.mkdir()
+    plain = plain_folder / "chd-curator"
+    plain.write_text(f"#!{notpython / 'sh'}\nprint('unreachable')\n")
+    plain.chmod(0o755)
+    # the launcher itself cannot run (its shebang is the fake), so only the helpers are checked
+    plain_marker = tmp_path / "plain-beside"
+    _marker_python(plain_folder / "python", plain_marker)
+
+    done = _asked_on_system_path(tmp_path, kit, plain)
+
+    assert "cannot import chd_curator" not in done.stderr
+    assert plain_marker.is_file()  # the python beside the launcher, not the shell
+
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    _foreign_python(shim / "ipython")
+    env_folder = tmp_path / "env-bin"
+    env_folder.mkdir()
+    via_env = env_folder / "chd-curator"
+    via_env.write_text("#!/usr/bin/env ipython\nprint('unreachable')\n")
+    via_env.chmod(0o755)
+    env_marker = tmp_path / "env-beside"
+    _marker_python(env_folder / "python", env_marker)
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(via_env)
+    env["PATH"] = f"{shim}:{_SYSTEM_PATH}"
+
+    done = _run(tmp_path, env)
+
+    assert "cannot import chd_curator" not in done.stderr
+    assert env_marker.is_file()  # the python beside the launcher, not ipython

@@ -10,11 +10,13 @@ from the live E-utilities on 2026-11-02 (one call each); everything else is a fa
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -27,6 +29,7 @@ from chd_curator.atlas import plain
 from chd_curator.pubmed import (
     PaperMeta,
     PubMedError,
+    PubMedUnavailable,
     efetch_abstracts,
     esearch_all,
     esummary,
@@ -361,6 +364,47 @@ MALFORMED_ESUMMARY = {
 def test_a_malformed_esummary_is_a_pubmed_error_not_a_traceback(name: str) -> None:
     with pytest.raises(PubMedError, match="esummary"):
         esummary(["5"], lambda url: MALFORMED_ESUMMARY[name])
+
+
+def _raising(exc: BaseException) -> Callable[..., Any]:
+    def refuse(request: Any, timeout: float | None = None) -> Any:
+        raise exc
+
+    return refuse
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        urllib.error.URLError("no route"),
+        TimeoutError("timed out"),
+        http.client.RemoteDisconnected("closed"),
+        ConnectionResetError("reset"),
+        urllib.error.HTTPError("https://x/y", 429, "Too Many Requests", {}, None),  # type: ignore[arg-type]
+        urllib.error.HTTPError("https://x/y", 500, "Internal Server Error", {}, None),  # type: ignore[arg-type]
+        urllib.error.HTTPError("https://x/y", 503, "Service Unavailable", {}, None),  # type: ignore[arg-type]
+    ],
+    ids=["url-error", "timeout", "http-exception", "os-error", "429", "500", "503"],
+)
+def test_a_transport_failure_or_a_429_or_5xx_is_an_outage(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", _raising(failure))
+    monkeypatch.setattr(pubmed, "_throttle", pubmed._Throttle(lambda: 0.0, lambda s: None))
+    with pytest.raises(PubMedUnavailable, match="PubMed"):
+        urllib_fetch("https://x/y?api_key=sekrit")
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_any_other_http_status_is_a_pubmed_error_that_is_not_an_outage(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    failure = urllib.error.HTTPError("https://x/y", status, "Nope", {}, None)  # type: ignore[arg-type]
+    monkeypatch.setattr(urllib.request, "urlopen", _raising(failure))
+    monkeypatch.setattr(pubmed, "_throttle", pubmed._Throttle(lambda: 0.0, lambda s: None))
+    with pytest.raises(PubMedError, match=str(status)) as caught:
+        urllib_fetch("https://x/y?api_key=sekrit")
+    assert not isinstance(caught.value, PubMedUnavailable)
 
 
 def test_a_truncated_body_is_a_pubmed_error(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,7 +22,7 @@ import pytest
 from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
-from chd_curator import cli
+from chd_curator import cli, pubmed
 from chd_curator import merge as merge_module
 from chd_curator.cli import app
 from chd_curator.merge import append_numbered
@@ -667,6 +667,36 @@ def test_a_pubmed_failure_exits_1_and_writes_nothing(
     code, out = _merge(p, stub_atlas)
     assert code == 1
     assert "PubMed returned no record for PMID:91000003" in out
+    assert _snapshot(p) == before
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (pubmed.PubMedUnavailable("PubMed answered HTTP 503 Service Unavailable"), 75),
+        (pubmed.PubMedUnavailable("could not reach PubMed: TimeoutError"), 75),
+        (pubmed.PubMedError("PubMed answered HTTP 400 Bad Request"), 1),
+    ],
+    ids=["http-503", "unreachable", "http-400"],
+)
+def test_a_pubmed_outage_exits_75_and_an_unusable_answer_1_writing_nothing(
+    tmp_path: Path,
+    atlas_root: Path,
+    stub_atlas: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    code: int,
+) -> None:
+    p = _fresh(tmp_path, atlas_root)
+
+    def broken(url: str) -> bytes:
+        raise failure
+
+    monkeypatch.setattr(cli, "_fetch", broken)
+    before = _snapshot(p)
+    got, out = _merge(p, stub_atlas)
+    assert got == code
+    assert "PubMed" in out
     assert _snapshot(p) == before
 
 

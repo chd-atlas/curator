@@ -6,7 +6,10 @@ qualified (``register.allowed``), and then, in this order: cache, context refusa
 validate, retry, cache. Nothing is guessed: a request that cannot be assembled, a repeated key,
 an unqualified model (``--shadow`` lifts that for ``triage-screen`` only), a ``check-batch``
 request that does not fit its run and a configuration that would fail every request
-(``_preflight``) are all refused (``AskUsageError``, exit 2) before the first call. A refused
+(``_preflight``) are all refused (``AskUsageError``, exit 2) before the first call, except that
+``claude --version`` timing out is ``AskOutage`` (exit 75, an outage, not a configuration
+error). A run whose error rows are all of the kind whose transient errors outlasted the backoff
+(``AskSummary.transient_failed`` equals ``failed``) exits 75 at the command, else 1. A refused
 credential (HTTP 401 or 403, ``ConfigurationError``) stops the run: no further call, the answers
 file written with an error row for every request not asked, then ``AskStopped`` (exit 2).
 
@@ -29,7 +32,11 @@ file written with an error row for every request not asked, then ``AskStopped`` 
   the answer is checked (``_attribute``; R-SWA-53), never taken from the model, and the row says
   ``"attribution": "set by ask"`` only when that changed a value the model wrote.
 * **Retry.** At most two, each with the errors appended verbatim to the ``user`` text. A
-  transient backend error is not a retry: it backs off 5, 20, 60 s and then gives up.
+  transient backend error is not a retry: it backs off 5, 20, 60 s and then gives up. For
+  ``claude_code`` an outage is the CLI's own ``api_error`` report (HTTP 429 or 5xx, or a failed
+  connection) or a timeout; the CLI retries inside each call before it reports (measured with
+  2.1.332 on 2026-11-30: 170-187 s per call), so a persistent outage costs up to four such calls
+  plus the 85 s of backoff before the request gets its error row.
 
 ``attempts`` counts the answers the backend returned (a transient error returns none).
 ``usage`` and ``seconds`` sum those answers, on an answer row and an error row alike; a cache
@@ -104,6 +111,12 @@ class AskUsageError(Exception):
     """A request, site, register or run that cannot be asked about; the command exits 2."""
 
 
+class AskOutage(Exception):
+    """The preflight could not reach what it checks (a transient error from the backend's own
+    check, such as `claude --version` timing out); the command exits 75, not 2. Deliberately
+    not an `AskUsageError`, so a handler or a test for exit 2 cannot also accept 75."""
+
+
 class AskStopped(AskUsageError):
     """A configuration error (a refused credential) stopped the run after the answers file was
     written; the command exits 2."""
@@ -113,13 +126,16 @@ class AskStopped(AskUsageError):
 class AskSummary:
     """``asked``: requests the backend answered at least once; ``cached``: answered from the
     cache; ``failed``: keys with an error row; ``usage``: the sum of reported usage;
-    ``tokens``: the sum of each row's ``backends.base.token_count``, the report's rule."""
+    ``tokens``: the sum of each row's ``backends.base.token_count``, the report's rule;
+    ``transient_failed``: how many of ``failed`` are rows whose transient errors outlasted the
+    backoff (an outage), counted in the run and never written to a row."""
 
     asked: int
     cached: int
     failed: list[str]
     usage: dict[str, int]
     tokens: int = 0
+    transient_failed: int = 0
 
 
 @dataclass
@@ -156,6 +172,7 @@ class _Ctx:
     max_tokens: int
     stop: threading.Event = field(default_factory=threading.Event)
     stopped: list[str] = field(default_factory=list)  # the configuration error, once set
+    exhausted: set[str] = field(default_factory=set)  # keys whose transient errors ran out
 
 
 def _load_requests(path: Path, check_batch: bool) -> list[_Req]:
@@ -514,6 +531,7 @@ def _run_one(c: _Ctx, r: _Req, ri: RoleInput, p: _Progress) -> Row:
             answer = c.backend.ask(Request(r.key, ri.system, user, ri.schema, c.max_tokens))
         except TransientError as exc:
             if transient >= len(BACKOFF_SECONDS):
+                c.exhausted.add(r.key)
                 return _error(r, f"transient errors: {exc}", p)
             c.sleep(BACKOFF_SECONDS[transient])
             transient += 1
@@ -554,9 +572,10 @@ def _run_one(c: _Ctx, r: _Req, ri: RoleInput, p: _Progress) -> Row:
 
 def _preflight(spec: BackendSpec, backend: Backend) -> None:
     """R-SWA-44: what would fail every request alike fails the command (exit 2) before the
-    first call: an unset or empty ``key_env`` variable (named, never its value), an anthropic
-    backend with no ``key_env``, and the backend's own ``preflight`` (``claude_code``: a
-    cluster job variable, or ``claude --version`` failing; ``replay``: no ``settings.dir``)."""
+    first call, except an outage (exit 75, ``AskOutage``: the backend's own check timing out,
+    ``claude --version``): an unset or empty ``key_env`` variable (named, never its value), an
+    anthropic backend with no ``key_env``, and the backend's own ``preflight`` (``claude_code``:
+    a cluster job variable, or ``claude --version`` failing; ``replay``: no ``settings.dir``)."""
     if spec.key_env is not None and not os.environ.get(spec.key_env):
         raise AskUsageError(f"{spec.id}: environment variable {spec.key_env} is not set")
     if spec.kind == "anthropic" and spec.key_env is None:
@@ -565,7 +584,9 @@ def _preflight(spec: BackendSpec, backend: Backend) -> None:
     if callable(check):
         try:
             check()
-        except (BackendError, TransientError) as exc:
+        except TransientError as exc:
+            raise AskOutage(str(exc)) from None
+        except BackendError as exc:
             raise AskUsageError(str(exc)) from None
 
 
@@ -652,4 +673,5 @@ def ask(
         failed=[row["key"] for row in rows if "error" in row],
         usage=total,
         tokens=sum(token_count(row.get("usage", {})) for row in rows),
+        transient_failed=sum(1 for row in rows if "error" in row and row["key"] in ctx.exhausted),
     )

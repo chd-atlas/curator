@@ -134,8 +134,9 @@ A pipeline runs this step as one call, `src/chd_curator/workflow/roles/extract.m
    no finding cites publishes), so say in your hand-off which `study_type` you chose and
    why: the curator checks it and `own_lab` (the default `false`; never guess it) in the
    `review` listing. Exit 1 means the PMID is already in `curation/publications.yaml`
-   (nothing to add), PubMed failed or has no record of it, or the file is missing;
-   exit 2, a bad argument or a schema refusal; the error says which.
+   (nothing to add), PubMed answered something unusable or has no record of it, or the file
+   is missing; exit 75, PubMed unreachable or answering HTTP 429 or 5xx (an outage: nothing
+   was written, try again later); exit 2, a bad argument or a schema refusal; the error says which.
 12. Run `.venv/bin/chd-atlas validate`. Before `normalise`, a `mane` variant is expected to
     fail with "a mane variant needs hgvs_c", "a mane variant needs grch38", "a mane variant
     needs normalisation" and, when `reported.p` names a residue, "the paper names <p.> but

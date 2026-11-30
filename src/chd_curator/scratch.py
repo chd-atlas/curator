@@ -264,7 +264,10 @@ def _leftovers(texts: Path) -> list[str]:
 
     ``integrate`` replaces a folder N by building ``.N.integrate`` beside it, renaming N to
     ``.N.replaced``, renaming ``.N.integrate`` to N, then removing ``.N.replaced``; which of the
-    three exist says how far it got. Nothing is removed here: the curator decides."""
+    three exist says how far it got. Only a folder whose ``X`` is a text folder beside it (or a
+    PMID's digits, which a crash between the renames leaves absent) is read that way; any other
+    ``.X.replaced`` or ``.X.integrate`` is reported with a hint to inspect it first. Nothing is
+    removed here: the curator decides."""
     by_name: dict[str, dict[str, Path]] = {}
     for entry in sorted(texts.iterdir() if texts.is_dir() else []):
         found = _LEFTOVER.fullmatch(entry.name)
@@ -276,6 +279,14 @@ def _leftovers(texts: Path) -> list[str]:
         stage, old = parts.get("integrate"), parts.get("replaced")
         left = " and ".join(f"{TEXTS_DIR}/{e.name}" for e in (stage, old) if e is not None)
         have = (texts / name).is_dir()
+        if not (have or (name.isascii() and name.isdigit())):
+            # A hidden folder that merely looks like one: say nothing about how to finish it.
+            lines.append(
+                f"{left} is named like a leftover of an interrupted integrate, but {folder} is "
+                f"not a text folder here (no such folder, and the name is not a PMID's digits); "
+                f"inspect it first, and remove or rename it yourself if it is not wanted"
+            )
+            continue
         if stage is not None and old is None and have:
             lines.append(
                 f"{left} is an unfinished copy from an interrupted integrate; {folder} is "
@@ -315,8 +326,9 @@ def text_digests(atlas: Path) -> dict[str, str]:
     left = _leftovers(texts)
     if left:
         raise ScratchError(
-            "an interrupted integrate left folders in the atlas, so no base can be taken:\n"
-            + "\n".join(left),
+            "a `.<name>.replaced` or `.<name>.integrate` folder, or one named like it, is among "
+            "the atlas's texts, so no base can be taken (a real leftover is named with the "
+            "commands that finish it, a look-alike with a hint to inspect it):\n" + "\n".join(left),
             2,
         )
     return {

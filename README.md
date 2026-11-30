@@ -39,6 +39,8 @@ measured here). On an older version, add the marketplace first:
 
 ## Run
 
+Exit status, for every `chd-curator` command: 0 done; 1 a runtime failure or a content refusal (for example an answer a service gave that curator cannot use); 2 a bad argument or an input file the command was told to use, an unknown gene, a configuration (except setting both `CHD_CURATOR_HTTP_CASSETTE` and `CHD_CURATOR_HTTP_RECORD`, the test-only HTTP cassette variables: that `HttpConfigError` is not caught and stops with a traceback, exit 1), an unqualified model, or a write the atlas's checks refuse (a schema error, an anchor, an approval changed, a file changed since it was read); 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model backend still failing after `ask`'s backoff (a gateway unreachable or answering HTTP 429 or 5xx; a claude_code call timing out, or the `claude` CLI reporting an API error of HTTP 429, 5xx or a failed connection; or the claude CLI version check timing out in `ask`'s preflight). A pipeline can read 75 as infrastructure and 1 as content for `chd-curator` commands; `serve-and-ask.sh` has its own exits, `ask`'s code, 2 for a bad argument or an interpreter that cannot import the chd_curator package, and 1 when its llama-server dies or is not healthy in time, which a caller maps to an outage itself. For claude_code the CLI retries inside each call before it reports (170 to 187 s per call, measured with claude 2.1.332), and `ask` then repeats the call after 5, 20 and 60 s, so an outage that persists takes up to four such calls before the request gets its error row. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
+
 Run from the root of an atlas checkout. `search`, `abstracts`, `texts`, `diff`, `normalise`, `synthesis`,
 `batch`, `merge`, `compare`, `assemble`, `check-batch`, `read-requests`, `triage-requests`,
 `triage-apply`, `review-page`, `archive-state` and `qualify triage` (with `ask --validate check-batch`)
@@ -136,7 +138,7 @@ the publisher page) with its outcome. The NCBI key is never written: a recorded 
 parameter dropped, and an attempt of a source that sent no request (efetch refusing an id that is
 not a PMC id) has the URL `""`. The command prints one summary line, after one line for each paper
 whose earlier directory was kept; its `R rejected` counts the supplements not read, as listed above.
-It exits 1 when PubMed fails or answers no record for a PMID, a paper's `fetch.json` is unusable
+It exits 75 when PubMed is unreachable or answers HTTP 429 or 5xx (an outage, not content). It exits 1 when PubMed answers something it cannot use (not XML or not JSON, a record with no year) or no record for a PMID, a paper's `fetch.json` is unusable
 (the message names the file and `--refresh`, and the key, with its value when the value is wrong; a
 file that is not JSON or not a JSON object names no key), a supplied PDF cannot be read, or a file
 cannot be written; a source failing for one paper is recorded, not fatal. It exits 2 for an unknown
@@ -217,7 +219,7 @@ Publication from it; a paper with no year; a `shares_probands_with` that names n
 of the run nor one in the file; any file a write of it would refuse (the atlas's schema, an
 anchor, an approval changed); or a run that already has `merge.json`; a curated file that is missing, malformed or not UTF-8; or a
 backfill value for a declared field the finding already holds, equal or not. Exit 2 is every
-refusal. It exits 1, also with nothing written, when PubMed fails or answers no record for a PMID,
+refusal. It exits 75, also with nothing written, when PubMed is unreachable or answers HTTP 429 or 5xx. It exits 1, also with nothing written, when PubMed answers something it cannot use (not JSON, a record with no year) or no record for a PMID,
 or an OS error occurs while a file is read or written. Exit 2 is "nothing written" for every
 refusal above, which are all found before the first write, except one: if a
 curated file changes between the merge reading it and writing it, the write is refused (exit 2)
@@ -629,7 +631,7 @@ VariantValidator REST service (at most one request a second). It
 fills `hgvs_c`, `hgvs_p` and `grch38` and records the run under `normalisations`. A variant
 VariantValidator refuses, or whose predicted `p.` disagrees with the paper's, becomes `unplaced` and
 `pending_review` with a note naming why; it never touches an approval or `verified_by`. A network
-failure writes nothing (exit 1), but an HTTP 404 refuses that one variant (unplaced, pending review). A 404 on a
+failure, or HTTP 429 or 5xx, writes nothing (exit 75), but an HTTP 404 refuses that one variant (unplaced, pending review). A 404 on a
 variant's first request carries no versions to record: if every variant asked is such a 404, nothing is written
 (exit 1). A 404 on the second (genomic) request keeps the first answer's metadata, so that run is recorded. A variant whose paper named another transcript, and which
 VariantValidator refused, keeps the paper's `p.` on MANE's protein when `p.` names a residue, and its note says so. A paper's unversioned
@@ -645,7 +647,7 @@ re-approve it afterwards.
 Run `.venv/bin/chd-atlas validate` after each step.
 
 `NCBI_API_KEY` is optional, read from the environment only and never written to a file.
-`search`, `abstracts`, `texts`, `add-publication` and `normalise` need the network.
+`search`, `abstracts`, `add-publication`, `triage-requests`, `texts`, `merge` (when it adds a Publication) and `normalise` need the network.
 
 ### Keep reviews: the review archive
 
@@ -751,11 +753,11 @@ batch's contract files under the run directory and, if it refuses, puts every pa
 previous bytes, or no file), and retried
 at most twice with the errors appended. A model the register does not qualify, a repeated key and
 an input that does not fit the backend's context are refused, never truncated. Exit 0 when every
-request has an answer, 1 when one has an `error` row (unless `--allow-errors`), 2 for a bad
+request has an answer, or with `--allow-errors`; otherwise 75 when every `error` row is a backend that stayed unreachable, answered HTTP 429 or 5xx or (claude_code) timed out or reported an API error of 429, 5xx or a failed connection through the backoff, else 1; 2 for a bad
 argument, an unqualified model (`--shadow` lifts that for `triage-screen` only) or a configuration
 that would fail every request (an unset or empty key variable, the one key_env names; for
 claude_code a cluster job variable, or a claude executable that does not report its version; a
-missing replay directory), before any call. An HTTP 401 or 403
+missing replay directory), before any call; a claude executable that times out reporting its version is an outage and exits 75. An HTTP 401 or 403
 stops the run: the answers file is written with an error row for every request not asked, and the
 exit is 2. An answer row records the backend's `meta`; an error row records the usage and seconds
 its attempts spent. The summary line counts requests the model answered, requests answered from
@@ -833,22 +835,23 @@ chd-curator qualify triage TBX5 --screen screen-ans.jsonl --check check-ans.json
 
 A model fills `triage-screen` only after it passes in its place in the hybrid. `qualify triage`
 takes a gene's approved curation as the gold (each decided hit's final decision and the number of
-approved findings citing it), reads the screen's and the check's `ask` answers over the gold's hits (repeat `--check` for each
-check round, in order; a key answered differently in two rounds exits 2),
-and runs `triage-combine`'s own rules (the check over the risky classes, the audit sample seeded
-by `--run`, every unanswered hit). The verdict is PASS when no hit with approved findings is
-lost, FAIL otherwise (the lost PMIDs are named), and INCOMPLETE when the check owes hits it has not
-answered. The score line gives the hits with approved findings, how many the screen included alone,
-how many hits went to the check before the audit and how many were audited. For a PASS or FAIL it
-prints the register entry to propose, as YAML (its backend and model key from `--site`'s
-`triage-screen` role, transport settings left out; its rules digest from the answers, which must
-carry exactly one; a warning on stderr when the answers' model key is not the site's). A finding
-whose approval the atlas reports void is not counted. The screen's answers must cover exactly the
-gene's decided triage hits: a key outside them, or a decided hit with no row at all (an error
-row counts as a row), exits 2, because the score is defined over the gold's hits. Give `--requests` (the file `triage-requests` wrote) to route a hit PubMed had no
-record or abstract for to the check, as `triage-combine` does; without it a line says thin-hit
-routing was not applied. Exit 0 for PASS and FAIL, 1 for INCOMPLETE, 2 for an unreadable file, site
-or gold. It writes nothing: no register entry, no approval.
+approved findings citing it), reads the screen's and the check's `ask` answers over the gold's
+hits (repeat `--check` for each check round, in order; a key answered differently in two rounds
+exits 2), and runs `triage-combine`'s own rules (the check over the risky classes, the audit
+sample seeded by `--run`, every unanswered hit). The verdict is PASS when no hit with approved
+findings is lost, FAIL otherwise (the lost PMIDs are named), and INCOMPLETE when the check owes
+hits it has not answered. The score line gives the hits with approved findings, how many the
+screen included alone, how many hits went to the check before the audit and how many were audited.
+For a PASS or FAIL it prints the register entry to propose, as YAML (its backend and model key
+from `--site`'s `triage-screen` role, transport settings left out; its rules digest from the
+answers, which must carry exactly one; a warning on stderr when the answers' model key is not the
+site's). A finding whose approval the atlas reports void is not counted. The screen's answers must
+cover exactly the gene's decided triage hits: a key outside them, or a decided hit with no row at
+all (an error row counts as a row), exits 2, because the score is defined over the gold's hits.
+Give `--requests` (the file `triage-requests` wrote) to route a hit PubMed had no record or
+abstract for to the check, as `triage-combine` does; without it a line says thin-hit routing was
+not applied. Exit 0 for PASS and FAIL, 1 for INCOMPLETE, 2 for an unreadable file, site or gold.
+It writes nothing: no register entry, no approval.
 
 ### Running a writing step in a scratch root
 
@@ -871,7 +874,7 @@ mutable file the atlas has and a state lacks, exits 1 naming it. `export-state` 
 files, the run folder (when it exists) and the texts the run lists (when it has a `texts.json`) out
 as the state the next process starts from, and exits 1 naming any other file a step wrote under
 `curation/` or `local/`. `base` prints the
-checkout's digests of the three files and of each text folder (with `texts_digested: true`, which `package` requires of its `--base`: a base from an older curator is refused, exit 2, and is taken again), and its HEAD commit; it exits 2, naming each, when an interrupted `integrate` left a `.<name>.replaced` or `.<name>.integrate` folder among the texts, with the commands that finish it (nothing is removed for you); `package` writes `proposal/`, `run/`,
+checkout's digests of the three files and of each text folder (with `texts_digested: true`, which `package` requires of its `--base`: a base from an older curator is refused, exit 2, and is taken again), and its HEAD commit; it exits 2, naming each, when it finds a `.<name>.replaced` or `.<name>.integrate` folder among the texts, or one named like it; a real leftover of an interrupted `integrate` is named with the commands that finish it, a look-alike with a hint to inspect it (nothing is removed for you); `package` writes `proposal/`, `run/`,
 `texts/`, `review.html` (when the run has one) and `package.json`; `integrate` copies the proposal
 into the atlas only when the three files still have the digests the run started from, the run
 folder does not exist, no text folder changed in the atlas since the run started (one still at its

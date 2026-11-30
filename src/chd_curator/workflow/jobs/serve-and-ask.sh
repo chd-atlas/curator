@@ -26,8 +26,12 @@
 # Environment (all optional unless stated):
 #   LLAMA_SERVER         the llama-server executable (default: llama-server on PATH)
 #   CHD_CURATOR          the chd-curator executable (default: chd-curator on PATH)
-#   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default: the one
-#                        in chd-curator's shebang, else python3)
+#   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default, in
+#                        this order: the interpreter named in chd-curator's shebang when line 1
+#                        names a python and it is executable, or names one through `env`
+#                        and `command -v` resolves it; else the `python` in the folder
+#                        of chd-curator's resolved path (symlinks followed) when executable;
+#                        else python3). It must be able to import chd_curator, else exit 2.
 #   SERVE_SLOTS          parallel requests the server handles (default 4)
 #   SERVE_CTX_PER_SLOT   context tokens per slot (default 8192); the server gets -c slots*this
 #   SERVE_THREADS        server threads (default: nproc)
@@ -115,6 +119,23 @@ server_log_tail() {
   [[ -f "$WORKDIR/server.log" ]] && { echo "--- last lines of $WORKDIR/server.log ---" >&2; tail -n 20 "$WORKDIR/server.log" >&2; }
 }
 
+# The python a `#!/usr/bin/env [options] NAME` line names: the first word after env that is not
+# an option or a VAR=value, resolved with `command -v`; printed only when it is an executable
+# whose name contains "python". Prints nothing (and fails) otherwise.
+shebang_env_python() {
+  local -a words
+  local word found
+  read -ra words <<< "${1#\#!}"
+  for word in "${words[@]:1}"; do
+    [[ "$word" == -* || "$word" == *=* ]] && continue
+    found="$(command -v -- "$word" 2>/dev/null)" || return 1
+    [[ -x "$found" && "$(basename "$found")" == python* ]] || return 1
+    printf '%s' "$found"
+    return 0
+  done
+  return 1
+}
+
 main() {
   set -uo pipefail
   local site="" role="" model="" server_args="" have_args=0
@@ -133,13 +154,39 @@ main() {
   [[ -n "$role" ]] || usage_error "--role is required"
   [[ -n "$model" ]] || usage_error "--model-file is required"
 
-  local cli="${CHD_CURATOR:-chd-curator}" py="${CHD_CURATOR_PYTHON:-}" first exe
+  local cli="${CHD_CURATOR:-chd-curator}" py="${CHD_CURATOR_PYTHON:-}" first exe real
   if [[ -z "$py" ]]; then
     exe="$(command -v "$cli" 2>/dev/null || true)"
     first=""
     [[ -n "$exe" ]] && IFS= read -r first < "$exe" 2>/dev/null
-    if [[ "$first" =~ ^#!.*python ]]; then py="${first#\#!}"; py="${py%% *}"; else py="python3"; fi
+    py="python3"
+    # Order: (1) the shebang's interpreter, when line 1 names a python that is executable (pip
+    # --user and uv tool launchers); (2) else the `python` beside the RESOLVED launcher, which
+    # covers pip's long-path launcher (`#!/bin/sh` plus an exec line, so no shebang names a
+    # python) and a moved venv; (3) else python3. A `#!/usr/bin/env python3` shebang is case (1)
+    # through `env`: the python `command -v` finds for the word env names (R-MS-5). In both forms
+    # the interpreter is taken only when its BASENAME is python* (python, python3, python3.12), so
+    # a shell under a folder named python3.12 or an `ipython` falls through to (2).
+    if [[ "$first" =~ ^#![[:space:]]*([^[:space:]]*/)?env([[:space:]]|$) ]]; then
+      # An env shebang names its interpreter in the NEXT word, never in the first (R-MS-5).
+      py="$(shebang_env_python "$first")" || py=""
+    elif [[ "$first" == '#!'* ]] && { py="${first#\#!}"; py="${py#"${py%%[![:space:]]*}"}"; py="${py%%[[:space:]]*}"; \
+         [[ "$(basename -- "$py")" == python* && -x "$py" ]]; }; then
+      :
+    else
+      py=""
+    fi
+    if [[ -n "$py" && -x "$py" ]]; then
+      :
+    elif [[ -n "$exe" ]] && real="$(readlink -f -- "$exe" 2>/dev/null || printf '%s' "$exe")" \
+         && [[ -x "$(dirname "$real")/python" ]]; then
+      py="$(dirname "$real")/python"
+    else
+      py="python3"
+    fi
   fi
+  "$py" -c 'import chd_curator' >/dev/null 2>&1 \
+    || usage_error "the interpreter $py cannot import chd_curator (set CHD_CURATOR_PYTHON to one that can)"
 
   # The flags that run are the site's: they are part of the model_key the register qualifies.
   local site_args

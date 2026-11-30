@@ -601,18 +601,34 @@ def test_every_quote_of_a_hand_made_evidence_file_is_found_in_the_fetched_texts(
     ]
 
 
-def test_pubmed_failing_writes_nothing_and_exits_one(
-    stub_atlas: Path, root: Path, world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (pubmed.PubMedUnavailable("PubMed answered HTTP 500 Server Error"), 75),
+        (pubmed.PubMedUnavailable("PubMed answered HTTP 429 Too Many Requests"), 75),
+        (pubmed.PubMedUnavailable("could not reach PubMed: URLError"), 75),
+        (pubmed.PubMedError("PubMed answered HTTP 400 Bad Request"), 1),
+        (pubmed.PubMedError("PubMed returned a response that is not JSON"), 1),
+    ],
+    ids=["http-500", "http-429", "unreachable", "http-400", "not-json"],
+)
+def test_pubmed_failing_writes_nothing_and_exits_75_for_an_outage_and_1_for_content(
+    stub_atlas: Path,
+    root: Path,
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    code: int,
 ) -> None:
     def broken(url: str) -> bytes:
-        raise pubmed.PubMedError("PubMed answered HTTP 500 Server Error")
+        raise failure
 
     monkeypatch.setattr(cli, "_fetch", broken)
 
     result = texts(stub_atlas, root)
 
-    assert result.exit_code == 1
-    assert "PubMed answered HTTP 500" in result.stdout
+    assert result.exit_code == code
+    assert "PubMed" in result.stdout  # the message still names the service
     assert world.web.urls == []
     assert not (root / "local/literature/texts").exists()
     assert not (root / "local/literature/runs").exists()
