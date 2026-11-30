@@ -26,9 +26,11 @@
 # Environment (all optional unless stated):
 #   LLAMA_SERVER         the llama-server executable (default: llama-server on PATH)
 #   CHD_CURATOR          the chd-curator executable (default: chd-curator on PATH)
-#   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default: the
-#                        `python` in chd-curator's own folder when it is executable, else the
-#                        one in chd-curator's shebang, else python3)
+#   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default, in
+#                        this order: the interpreter named in chd-curator's shebang when line 1
+#                        names a python and it is executable; else the `python` in the folder
+#                        of chd-curator's resolved path (symlinks followed) when executable;
+#                        else python3). It must be able to import chd_curator, else exit 2.
 #   SERVE_SLOTS          parallel requests the server handles (default 4)
 #   SERVE_CTX_PER_SLOT   context tokens per slot (default 8192); the server gets -c slots*this
 #   SERVE_THREADS        server threads (default: nproc)
@@ -134,16 +136,27 @@ main() {
   [[ -n "$role" ]] || usage_error "--role is required"
   [[ -n "$model" ]] || usage_error "--model-file is required"
 
-  local cli="${CHD_CURATOR:-chd-curator}" py="${CHD_CURATOR_PYTHON:-}" first exe
+  local cli="${CHD_CURATOR:-chd-curator}" py="${CHD_CURATOR_PYTHON:-}" first exe real
   if [[ -z "$py" ]]; then
     exe="$(command -v "$cli" 2>/dev/null || true)"
     first=""
     [[ -n "$exe" ]] && IFS= read -r first < "$exe" 2>/dev/null
-    # pip writes a long interpreter path as `#!/bin/sh` plus an exec line, so the shebang may
-    # name no python; the `python` installed beside chd-curator is the one that has it.
-    if [[ -n "$exe" && -x "$(dirname "$exe")/python" ]]; then py="$(dirname "$exe")/python"
-    elif [[ "$first" =~ ^#!.*python ]]; then py="${first#\#!}"; py="${py%% *}"; else py="python3"; fi
+    py="python3"
+    # Order: (1) the shebang's interpreter, when line 1 names a python that is executable (pip
+    # --user and uv tool launchers); (2) else the `python` beside the RESOLVED launcher, which
+    # covers pip's long-path launcher (`#!/bin/sh` plus an exec line, so no shebang names a
+    # python) and a moved venv; (3) else python3.
+    if [[ "$first" =~ ^#!.*python ]] && { py="${first#\#!}"; py="${py%% *}"; [[ -x "$py" ]]; }; then
+      :
+    elif [[ -n "$exe" ]] && real="$(readlink -f -- "$exe" 2>/dev/null || printf '%s' "$exe")" \
+         && [[ -x "$(dirname "$real")/python" ]]; then
+      py="$(dirname "$real")/python"
+    else
+      py="python3"
+    fi
   fi
+  "$py" -c 'import chd_curator' >/dev/null 2>&1 \
+    || usage_error "the interpreter $py cannot import chd_curator (set CHD_CURATOR_PYTHON to one that can)"
 
   # The flags that run are the site's: they are part of the model_key the register qualifies.
   local site_args
