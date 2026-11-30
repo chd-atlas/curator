@@ -264,7 +264,10 @@ def _leftovers(texts: Path) -> list[str]:
 
     ``integrate`` replaces a folder N by building ``.N.integrate`` beside it, renaming N to
     ``.N.replaced``, renaming ``.N.integrate`` to N, then removing ``.N.replaced``; which of the
-    three exist says how far it got. Nothing is removed here: the curator decides."""
+    three exist says how far it got. Only a folder whose ``X`` is a text folder beside it (or a
+    PMID's digits, which a crash between the renames leaves absent) is read that way; any other
+    ``.X.replaced`` or ``.X.integrate`` is reported with a hint to inspect it first. Nothing is
+    removed here: the curator decides."""
     by_name: dict[str, dict[str, Path]] = {}
     for entry in sorted(texts.iterdir() if texts.is_dir() else []):
         found = _LEFTOVER.fullmatch(entry.name)
@@ -275,6 +278,14 @@ def _leftovers(texts: Path) -> list[str]:
         folder = f"{TEXTS_DIR}/{name}"
         stage, old = parts.get("integrate"), parts.get("replaced")
         left = " and ".join(f"{TEXTS_DIR}/{e.name}" for e in (stage, old) if e is not None)
+        if not ((texts / name).is_dir() or name.isdigit()):
+            # A hidden folder that merely looks like one: say nothing about how to finish it.
+            lines.append(
+                f"{left} is named like a leftover of an interrupted integrate, but {folder} is "
+                f"not a text folder here (no such folder, and the name is not a PMID's digits); "
+                f"inspect it first, and remove or rename it yourself if it is not wanted"
+            )
+            continue
         have = (texts / name).is_dir()
         if stage is not None and old is None and have:
             lines.append(

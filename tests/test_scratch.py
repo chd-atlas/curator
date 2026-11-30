@@ -19,7 +19,7 @@ import pytest
 from typer.testing import CliRunner
 
 from chd_curator.cli import app
-from chd_curator.scratch import MUTABLE
+from chd_curator.scratch import MUTABLE, _leftovers
 from run_fixture import copy_run_fixture
 from test_merge import _pubmed
 
@@ -433,3 +433,27 @@ def test_the_root_mirrors_only_local_literature(tmp_path: Path, atlas_root: Path
     assert local.is_dir() and not local.is_symlink()
     assert sorted(p.name for p in local.iterdir()) == ["literature"]
     assert (local / "literature/runs/TBX5/r1/batches.json").is_symlink()
+
+
+def test_a_hidden_folder_is_read_as_an_integrate_leftover_only_beside_a_text_folder(
+    tmp_path: Path,
+) -> None:
+    """A4: `.X.replaced` / `.X.integrate` was matched for any X and answered with an `rm -rf` or
+    `mv` hint. It is read as a leftover when `texts/X` is a folder or X is a PMID's digits (a
+    crash between the two renames leaves it absent); otherwise the hint says to inspect first."""
+    texts = tmp_path / "texts"
+    (texts / "notes").mkdir(parents=True)
+    (texts / ".notes.integrate").mkdir()  # beside a folder named `notes`
+    (texts / ".draft.replaced").mkdir()  # beside nothing, and not digits
+    (texts / ".91000002.integrate").mkdir()  # digits, its folder absent
+    by_folder = {line.split(" ", 1)[0].rstrip(":"): line for line in _leftovers(texts)}
+    assert set(by_folder) == {
+        "local/literature/texts/.notes.integrate",
+        "local/literature/texts/.draft.replaced",
+        "local/literature/texts/.91000002.integrate",
+    }
+    assert "unfinished copy" in by_folder["local/literature/texts/.notes.integrate"]
+    assert "only this is left" in by_folder["local/literature/texts/.91000002.integrate"]
+    unknown = by_folder["local/literature/texts/.draft.replaced"]
+    assert "inspect it first" in unknown
+    assert "rm -rf" not in unknown and "mv " not in unknown
