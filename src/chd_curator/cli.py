@@ -1910,7 +1910,8 @@ def ask_command(
     answered from the cache, requests with an error row (their keys), and the tokens (as
     `report` counts them). Exit 0 when every request has an answer (or with `--allow-errors`); 75
     when a request has an error row and every error row is one whose transient errors (backend
-    unreachable, HTTP 429 or 5xx) outlasted the backoff; 1 when any other request has an error
+    unreachable, HTTP 429 or 5xx, a `claude_code` call timing out) outlasted the backoff; 1 when
+    any other request has an error
     row (a refused answer, a context overflow, a crash); 2 for a bad argument, request, site,
     run, a model the register does not qualify for the role (unless `--shadow`, which only
     triage-screen takes) or a configuration that would fail every request (an unset `key_env`

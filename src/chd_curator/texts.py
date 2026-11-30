@@ -46,9 +46,9 @@ be read), ``failed:``, ``bot check`` or ``not carried over:`` (``NOT_CARRIED_OVE
 written without a request), or state what a source answered (``found, ...``,
 ``no record``, ``not available (404)``, ``free copies: N``, ``supplement links: N``,
 ``zip files: N``). A source failing for one paper is an attempt, never fatal; the run stops,
-exit 75 when PubMed is unreachable or answers HTTP 429 or 5xx, and exit 1 when it has no
-record for a PMID, a ``fetch.json`` is unusable, a supplied
-PDF cannot be read or a file cannot be written.
+exit 75 when PubMed is unreachable or answers HTTP 429 or 5xx, and exit 1 when it answers
+something it cannot use (not JSON, a count that moved) or has no record for a PMID, a
+``fetch.json`` is unusable, a supplied PDF cannot be read or a file cannot be written.
 """
 
 from __future__ import annotations

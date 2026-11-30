@@ -31,7 +31,7 @@ measured here). On an older version, add the marketplace first:
 
 ## Run
 
-Exit status, for every command: 0 done; 1 a runtime failure or a content refusal (an answer a service gave that curator cannot use); 2 a bad argument, a configuration, an unqualified model or a refusal; 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model gateway still failing that way after `ask`'s backoff. A pipeline can read 75 as infrastructure and 1 as content. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
+Exit status, for every command: 0 done; 1 a runtime failure or a content refusal (an answer a service gave that curator cannot use); 2 a bad argument or an input file the command was told to use, an unknown gene, a configuration, an unqualified model, or a write the atlas's checks refuse (a schema error, an anchor, an approval changed, a file changed since it was read); 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model backend still failing after `ask`'s backoff (a gateway unreachable or answering HTTP 429 or 5xx, or a claude_code call timing out). A pipeline can read 75 as infrastructure and 1 as content. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
 
 Run from the root of an atlas checkout. `search`, `abstracts`, `texts`, `diff`, `normalise`, `synthesis`,
 `batch`, `merge`, `compare`, `assemble`, `check-batch`, `read-requests`, `triage-requests`,
@@ -130,7 +130,7 @@ the publisher page) with its outcome. The NCBI key is never written: a recorded 
 parameter dropped, and an attempt of a source that sent no request (efetch refusing an id that is
 not a PMC id) has the URL `""`. The command prints one summary line, after one line for each paper
 whose earlier directory was kept; its `R rejected` counts the supplements not read, as listed above.
-It exits 75 when PubMed is unreachable or answers HTTP 429 or 5xx (an outage, not content). It exits 1 when PubMed answers no record for a PMID, a paper's `fetch.json` is unusable
+It exits 75 when PubMed is unreachable or answers HTTP 429 or 5xx (an outage, not content). It exits 1 when PubMed answers something it cannot use (not JSON, a count that moved) or no record for a PMID, a paper's `fetch.json` is unusable
 (the message names the file and `--refresh`, and the key, with its value when the value is wrong; a
 file that is not JSON or not a JSON object names no key), a supplied PDF cannot be read, or a file
 cannot be written; a source failing for one paper is recorded, not fatal. It exits 2 for an unknown
@@ -211,7 +211,7 @@ Publication from it; a paper with no year; a `shares_probands_with` that names n
 of the run nor one in the file; any file a write of it would refuse (the atlas's schema, an
 anchor, an approval changed); or a run that already has `merge.json`; a curated file that is missing, malformed or not UTF-8; or a
 backfill value for a declared field the finding already holds, equal or not. Exit 2 is every
-refusal. It exits 75, also with nothing written, when PubMed is unreachable or answers HTTP 429 or 5xx. It exits 1, also with nothing written, when PubMed answers no record for a PMID,
+refusal. It exits 75, also with nothing written, when PubMed is unreachable or answers HTTP 429 or 5xx. It exits 1, also with nothing written, when PubMed answers something it cannot use (not JSON, a count that moved) or no record for a PMID,
 or an OS error occurs while a file is read or written. Exit 2 is "nothing written" for every
 refusal above, which are all found before the first write, except one: if a
 curated file changes between the merge reading it and writing it, the write is refused (exit 2)
@@ -745,7 +745,7 @@ batch's contract files under the run directory and, if it refuses, puts every pa
 previous bytes, or no file), and retried
 at most twice with the errors appended. A model the register does not qualify, a repeated key and
 an input that does not fit the backend's context are refused, never truncated. Exit 0 when every
-request has an answer, 75 when one has an `error` row and every `error` row is a backend that stayed unreachable or answered HTTP 429 or 5xx through the backoff, 1 when any other has an `error` row (unless `--allow-errors`), 2 for a bad
+request has an answer, 75 when one has an `error` row and every `error` row is a backend that stayed unreachable, answered HTTP 429 or 5xx or (claude_code) timed out through the backoff, 1 when any other has an `error` row (unless `--allow-errors`), 2 for a bad
 argument, an unqualified model (`--shadow` lifts that for `triage-screen` only) or a configuration
 that would fail every request (an unset or empty key variable, the one key_env names; for
 claude_code a cluster job variable, or a claude executable that does not report its version; a
