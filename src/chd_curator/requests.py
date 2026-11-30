@@ -104,9 +104,17 @@ def _read(path: Path, what: str) -> str:
 
 def _inside(base: str, name: str) -> Path | None:
     """`name` joined to `base` and normalised without following a link, when that lies under
-    `base`; else None. An absolute `name` stands for itself."""
+    `base`; else None. An absolute `name` stands for itself.
+
+    `base` is resolved first, so a root that is itself a symlink contains a name written with
+    the path the link leads to as well as one written through the link; a link *inside* the
+    root is still followed only when the file is read, never by this check."""
+    real = os.path.realpath(base)
     joined = os.path.normpath(os.path.join(base, name))
-    return Path(joined) if os.path.commonpath([base, joined]) == base else None
+    for prefix in (base, real):
+        if os.path.commonpath([prefix, joined]) == prefix:
+            return Path(os.path.normpath(os.path.join(real, os.path.relpath(joined, prefix))))
+    return None
 
 
 def _texts(root: Path, manifest: str, where: Path) -> str:
