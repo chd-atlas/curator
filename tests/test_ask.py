@@ -207,6 +207,8 @@ def test_ask_exits_75_only_when_every_error_row_is_an_outage(
 ) -> None:
     result = _cli_ask(tmp_path, monkeypatch, answers, *flags)
     assert result.exit_code == code, result.output
+    if code == 75:
+        assert "failed" in result.output and "PMID:1" in result.output  # names what failed
     rows = [json.loads(x) for x in (tmp_path / "answers.jsonl").read_text().splitlines()]
     # The answers-row shape is unchanged: an outage is told by the exit code alone.
     assert all(set(r) <= {"key", "error", "attempts", "usage", "seconds", "parsed", "model_key",
@@ -1167,3 +1169,5 @@ def test_a_claude_code_api_outage_exits_75_through_ask_and_other_errors_exit_1(
     assert result.exit_code == code, result.output
     rows = [json.loads(x) for x in (tmp_path / "a.jsonl").read_text().splitlines()]
     assert len(rows) == 2 and all("error" in r for r in rows)
+    if code == 75:
+        assert all("transient errors" in r["error"] and "cc" in r["error"] for r in rows)

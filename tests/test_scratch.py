@@ -457,3 +457,16 @@ def test_a_hidden_folder_is_read_as_an_integrate_leftover_only_beside_a_text_fol
     unknown = by_folder["local/literature/texts/.draft.replaced"]
     assert "inspect it first" in unknown
     assert "rm -rf" not in unknown and "mv " not in unknown
+
+
+def test_a_superscript_digit_is_not_a_pmid_so_its_hidden_folder_is_a_look_alike(
+    tmp_path: Path,
+) -> None:
+    """T2(2): `"²".isdigit()` is true, so a `.².integrate` folder was read as a leftover of a
+    PMID's integrate and answered with an `mv` hint. PMIDs are ASCII digits."""
+    texts = tmp_path / "texts"
+    texts.mkdir()
+    (texts / ".².integrate").mkdir()
+    (line,) = _leftovers(texts)
+    assert "inspect it first" in line
+    assert "mv " not in line and "rm -rf" not in line

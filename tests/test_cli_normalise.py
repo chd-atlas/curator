@@ -1045,6 +1045,7 @@ def test_a_429_aborts_with_exit_75_and_writes_nothing(
 
     assert result.exit_code == 75
     assert "HTTP 429" in result.stdout and "nothing was written" in result.stdout
+    assert f"{TBX5}:c.998G>T" in result.stdout  # M3: it names the description being asked
     assert path.read_text() == text
     assert not (run / "normalise.json").exists()
 

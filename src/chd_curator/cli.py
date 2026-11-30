@@ -747,7 +747,9 @@ def normalise(
                     description, mane.transcript, _vv_fetch, mane.strand
                 )
             except variantvalidator.VariantValidatorUnavailable as exc:
-                raise _fail(f"{exc}; nothing was written", EXIT_OUTAGE) from None
+                raise _fail(
+                    f"{exc} (asking about {description}); nothing was written", EXIT_OUTAGE
+                ) from None
             except variantvalidator.VariantValidatorError as exc:
                 raise _fail(f"{exc}; nothing was written", 1) from None
             if seen is not None:  # a 404 carries no versions
@@ -1908,17 +1910,16 @@ def ask_command(
     attempts, usage, seconds, model_key, input_digest, rules_digest, meta}` or `{key, error,
     attempts, usage, seconds}`. Prints one summary line: requests the model answered, requests
     answered from the cache, requests with an error row (their keys), and the tokens (as
-    `report` counts them). Exit 0 when every request has an answer (or with `--allow-errors`); 75
-    when a request has an error row and every error row is one whose transient errors (backend
-    unreachable, HTTP 429 or 5xx, a `claude_code` call timing out or reporting an API error of 429,
-    5xx or a failed connection) outlasted the backoff; 1 when
-    any other request has an error
-    row (a refused answer, a context overflow, a crash); 2 for a bad argument, request, site,
-    run, a model the register does not qualify for the role (unless `--shadow`, which only
-    triage-screen takes) or a configuration that would fail every request (an unset `key_env`
-    variable; for claude_code a cluster job variable or a `claude` that cannot be run; a
-    missing replay `dir`), before any call (75, not 2, when `claude --version` times out: an
-    outage); and 2 when an HTTP 401 or 403 stopped the run, after writing an error row for
+    `report` counts them). Exit 0 when every request has an answer, or with `--allow-errors`;
+    otherwise 75 when every error row is one whose transient errors (backend unreachable, HTTP 429
+    or 5xx, a `claude_code` call timing out or reporting an API error of 429, 5xx or a failed
+    connection) outlasted the backoff, else 1 when any other request has an error row (a refused
+    answer, a context overflow, a crash). Exit 2 for a bad argument, request, site, run, a model
+    the register does not qualify for the role (unless `--shadow`, which only triage-screen takes)
+    or a configuration that would fail every request (an unset `key_env` variable; for
+    claude_code a cluster job variable, a missing `claude` or a failing `claude --version`; a
+    missing replay `dir`), before any call; a `claude --version` that times out is 75, an outage,
+    not 2. Exit 2 also when an HTTP 401 or 403 stopped the run, after writing an error row for
     every request not asked. Writes no approval: it writes answers, and with
     `--validate check-batch` the batch's contract files under the run directory.
     """

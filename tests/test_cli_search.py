@@ -257,8 +257,7 @@ def test_a_pubmed_outage_exits_75_and_leaves_the_file_exactly_as_it_was(
     result = _search_fails_and_leaves_the_file(
         root, stub_atlas, monkeypatch, OUTAGES[name], existing, 75
     )
-    if isinstance(OUTAGES[name].exc, PubMedUnavailable):
-        assert "PubMed" in result.stdout  # the message still names the service
+    assert "PubMed" in result.stdout  # the message still names the service, in every case
 
 
 @pytest.mark.parametrize("name", sorted(CONTENT_FAILURES))
@@ -302,6 +301,8 @@ def test_abstracts_and_add_publication_tell_an_outage_from_an_unusable_answer(
     assert shown.exit_code == code, shown.stdout
     assert added.exit_code == code, added.stdout
     assert publications.read_bytes() == before
+    if code == 75:
+        assert "PubMed" in shown.stdout and "PubMed" in added.stdout  # names the service
 
 
 @pytest.mark.parametrize(
@@ -612,6 +613,8 @@ def test_add_publication_refusals_leave_the_file_untouched(
 
     assert result.exit_code == code, result.stdout
     assert path.read_bytes() == before
+    if code == 75:
+        assert "PubMed" in result.stdout  # the message names the service
     if args[0] == "111":
         assert "already in publications.yaml" in result.stdout
 

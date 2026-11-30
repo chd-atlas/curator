@@ -8,7 +8,8 @@ an unqualified model (``--shadow`` lifts that for ``triage-screen`` only), a ``c
 request that does not fit its run and a configuration that would fail every request
 (``_preflight``) are all refused (``AskUsageError``, exit 2) before the first call, except that
 ``claude --version`` timing out is ``AskOutage`` (exit 75, an outage, not a configuration
-error). A refused
+error). A run whose error rows are all of the kind whose transient errors outlasted the backoff
+(``AskSummary.transient_failed`` equals ``failed``) exits 75 at the command, else 1. A refused
 credential (HTTP 401 or 403, ``ConfigurationError``) stops the run: no further call, the answers
 file written with an error row for every request not asked, then ``AskStopped`` (exit 2).
 

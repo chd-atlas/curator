@@ -278,7 +278,8 @@ def _leftovers(texts: Path) -> list[str]:
         folder = f"{TEXTS_DIR}/{name}"
         stage, old = parts.get("integrate"), parts.get("replaced")
         left = " and ".join(f"{TEXTS_DIR}/{e.name}" for e in (stage, old) if e is not None)
-        if not ((texts / name).is_dir() or name.isdigit()):
+        have = (texts / name).is_dir()
+        if not (have or (name.isascii() and name.isdigit())):
             # A hidden folder that merely looks like one: say nothing about how to finish it.
             lines.append(
                 f"{left} is named like a leftover of an interrupted integrate, but {folder} is "
@@ -286,7 +287,6 @@ def _leftovers(texts: Path) -> list[str]:
                 f"inspect it first, and remove or rename it yourself if it is not wanted"
             )
             continue
-        have = (texts / name).is_dir()
         if stage is not None and old is None and have:
             lines.append(
                 f"{left} is an unfinished copy from an interrupted integrate; {folder} is "
