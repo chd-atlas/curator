@@ -478,3 +478,67 @@ def test_the_image_atlas_wrapper_writes_no_bytecode_into_the_mounted_checkout(
     assert not list(src.parent.rglob("__pycache__"))
     dockerfile = (HERE.parent / "Dockerfile").read_text()
     assert re.search(r"^\s*PYTHONDONTWRITEBYTECODE=1\b", dockerfile, re.M)
+
+
+# ---- the interpreter the script runs its helpers with -------------------------------------------
+
+
+def _pip_launcher(folder: Path, interpreter: str) -> Path:
+    """A `chd-curator` written the way pip writes one for a long interpreter path: the shebang is
+    `#!/bin/sh` and the real interpreter is on the `'''exec'` line, so no `#!...python` line
+    names it. Run by sh it execs the interpreter on itself, which then runs the CLI."""
+    folder.mkdir()
+    path = folder / "chd-curator"
+    path.write_text(
+        "#!/bin/sh\n"
+        f"'''exec' {interpreter} \"$0\" \"$@\"\n"
+        "' '''\n"
+        "from chd_curator.cli import app\n"
+        "app()\n"
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _asked_with(
+    tmp_path: Path, kit: dict[str, str], launcher: Path
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    return _run(tmp_path, env)
+
+
+def test_the_helper_interpreter_is_the_one_beside_chd_curator_when_there_is_one(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """F6: pip's long-path launcher has `#!/bin/sh` for a shebang, so the shebang parse found no
+    interpreter and fell back to `python3`, which need not have chd_curator in it. The `python`
+    beside the launcher is the one that does."""
+    folder = tmp_path / "bin-with-python"
+    launcher = _pip_launcher(folder, sys.executable)
+    marker = tmp_path / "python-used"
+    python = folder / "python"
+    python.write_text(f'#!/bin/sh\necho used >> "{marker}"\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+
+    done = _asked_with(tmp_path, kit, launcher)
+
+    assert done.returncode == 0, done.stderr
+    assert marker.is_file()  # the helpers ran under the python beside the launcher
+
+
+def test_without_a_python_beside_chd_curator_the_shebang_names_the_interpreter(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """The fallback the script had before: no `python` in the launcher's folder, so its shebang
+    is read."""
+    folder = tmp_path / "bin-without-python"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text(f"#!{sys.executable}\nfrom chd_curator.cli import app\napp()\n")
+    launcher.chmod(0o755)
+    assert not (folder / "python").exists()
+
+    done = _asked_with(tmp_path, kit, launcher)
+
+    assert done.returncode == 0, done.stderr

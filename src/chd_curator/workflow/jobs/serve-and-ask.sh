@@ -26,8 +26,9 @@
 # Environment (all optional unless stated):
 #   LLAMA_SERVER         the llama-server executable (default: llama-server on PATH)
 #   CHD_CURATOR          the chd-curator executable (default: chd-curator on PATH)
-#   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default: the one
-#                        in chd-curator's shebang, else python3)
+#   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default: the
+#                        `python` in chd-curator's own folder when it is executable, else the
+#                        one in chd-curator's shebang, else python3)
 #   SERVE_SLOTS          parallel requests the server handles (default 4)
 #   SERVE_CTX_PER_SLOT   context tokens per slot (default 8192); the server gets -c slots*this
 #   SERVE_THREADS        server threads (default: nproc)
@@ -138,7 +139,10 @@ main() {
     exe="$(command -v "$cli" 2>/dev/null || true)"
     first=""
     [[ -n "$exe" ]] && IFS= read -r first < "$exe" 2>/dev/null
-    if [[ "$first" =~ ^#!.*python ]]; then py="${first#\#!}"; py="${py%% *}"; else py="python3"; fi
+    # pip writes a long interpreter path as `#!/bin/sh` plus an exec line, so the shebang may
+    # name no python; the `python` installed beside chd-curator is the one that has it.
+    if [[ -n "$exe" && -x "$(dirname "$exe")/python" ]]; then py="$(dirname "$exe")/python"
+    elif [[ "$first" =~ ^#!.*python ]]; then py="${first#\#!}"; py="${py%% *}"; else py="python3"; fi
   fi
 
   # The flags that run are the site's: they are part of the model_key the register qualifies.
