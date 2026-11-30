@@ -51,7 +51,8 @@ NO_ABSTRACT: Final = "(no abstract in PubMed)"
 
 
 class TriageError(Exception):
-    """A content failure (exit 1), or 75 when ``code`` says PubMed was unreachable."""
+    """A content failure (exit 1), or 75 when ``code`` says PubMed was unreachable or answering
+    HTTP 429 or 5xx."""
 
     def __init__(self, message: str, code: int = 1) -> None:
         super().__init__(message)
@@ -60,6 +61,9 @@ class TriageError(Exception):
 
 class TriageUsageError(TriageError):
     """A bad argument or input file (exit 2)."""
+
+    def __init__(self, message: str, code: int = 2) -> None:
+        super().__init__(message, code)
 
 
 def hit_block(pmid: str, year: str, found: tuple[str, str, Sequence[str]] | None) -> str:
@@ -396,8 +400,8 @@ def load_decisions(path: Path, symbol: str) -> dict[str, dict[str, Any]]:
     still awaiting the check (exit 1) and one written for another gene or none (exit 1).
 
     The "still await the check" refusal stays exit 1 and is never 75: a hit is owed when the
-    check was unreachable or when it returned an answer curator refused, and the row does not
-    say which, so curator cannot tell an outage from content here."""
+    check has not been run on it, was unreachable or returned an answer curator refused, and the
+    row does not say which, so curator cannot tell an outage from content here."""
     return load_decisions_file(path, symbol)[0]
 
 

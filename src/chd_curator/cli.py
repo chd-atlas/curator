@@ -12,8 +12,10 @@ Exit codes: 2 for bad arguments, an atlas that refused or could not be asked, a 
 outside the publication gate, or a write the write path refused (a schema, an
 anchor, an approval, or a file that changed since it was read); 75 when a service is
 unreachable or answers HTTP 429 or 5xx (PubMed, VariantValidator, a model gateway: an
-outage, which a pipeline reads as infrastructure, not content); 1 for PubMed answering
-something unusable (not JSON, a count that moved, no record for a PMID) or a file that
+outage, which a pipeline reads as infrastructure, not content; for ``ask``, when every
+error row is one); 1 for PubMed answering
+something unusable (not JSON or XML, a count that moved in a search, a record with no year, no
+record for a PMID) or a file that
 cannot be read. For ``synthesis`` an unreadable or
 refused ``--draft`` exits 2, and a literature file that is not valid YAML exits 1, as for
 ``search`` and ``diff --mark-verified``.
@@ -2067,9 +2069,10 @@ def base_command(
     absent, and a tree digest of each text folder `local/literature/texts/<name>`, so
     `integrate` can replace a text the run re-fetched), `texts_digested` (true: `package`
     refuses a base from a curator that did not digest the texts) and the checkout's HEAD commit
-    (null when it is not a git checkout). Exit 2, naming each, when an interrupted `integrate`
-    left a `.<name>.replaced` or `.<name>.integrate` folder among the texts, with the commands
-    that finish it; nothing is removed. Writes nothing."""
+    (null when it is not a git checkout). Exit 2, naming each, when it finds a
+    `.<name>.replaced` or `.<name>.integrate` folder among the texts, or one named like it; a real
+    leftover is named with the commands that finish it, a look-alike with a hint to inspect it;
+    nothing is removed. Writes nothing."""
     if not atlas.is_dir():
         raise _fail(f"--atlas {atlas} is not a directory", 2)
     try:

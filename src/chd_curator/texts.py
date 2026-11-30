@@ -47,7 +47,7 @@ written without a request), or state what a source answered (``found, ...``,
 ``no record``, ``not available (404)``, ``free copies: N``, ``supplement links: N``,
 ``zip files: N``). A source failing for one paper is an attempt, never fatal; the run stops,
 exit 75 when PubMed is unreachable or answers HTTP 429 or 5xx, and exit 1 when it answers
-something it cannot use (not JSON, a count that moved) or has no record for a PMID, a
+something it cannot use (not XML or not JSON, a record with no year) or has no record for a PMID, a
 ``fetch.json`` is unusable, a supplied PDF cannot be read or a file cannot be written.
 """
 
@@ -106,7 +106,7 @@ _UNSAFE: Final = re.compile(r"[\x00-\x1f\x7f/\\]")
 class TextsError(Exception):
     """A refusal: ``code`` is the exit code (1 for a failed fetch, an unusable cache or a file
     that cannot be written, 2 for an argument or a file the command was told to use, 75 for
-    PubMed being unreachable)."""
+    PubMed being unreachable or answering HTTP 429 or 5xx)."""
 
     def __init__(self, message: str, code: int) -> None:
         super().__init__(message)

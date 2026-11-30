@@ -45,7 +45,8 @@ Fetch = Callable[[str], bytes]
 
 
 class VariantValidatorError(Exception):
-    """VariantValidator gave an answer that is not usable (exit 1 at the CLI)."""
+    """VariantValidator gave an answer that is not usable, or ``place`` was given a strand that is
+    not + or - (exit 1 at the CLI)."""
 
 
 class VariantValidatorUnavailable(VariantValidatorError):

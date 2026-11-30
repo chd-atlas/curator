@@ -438,8 +438,8 @@ def test_qualify_reads_every_check_round_and_refuses_rounds_that_disagree(tmp_pa
 
 
 def test_the_same_check_file_given_twice_is_no_clash(tmp_path: Path) -> None:
-    """`merge_check_answers` accepts an identical repeat, so naming a file twice (a shell glob
-    that matched it as well as a copy) scores exactly as naming it once."""
+    """`merge_check_answers` accepts an identical repeat, so naming a file twice (the same path
+    passed twice, as a script might) scores exactly as naming it once."""
     once, _ = _run(tmp_path)
     check = tmp_path / "check.jsonl"
     twice = runner.invoke(app, _args(tmp_path, checks=[check, check]))

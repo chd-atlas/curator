@@ -326,8 +326,9 @@ def text_digests(atlas: Path) -> dict[str, str]:
     left = _leftovers(texts)
     if left:
         raise ScratchError(
-            "an interrupted integrate left folders in the atlas, so no base can be taken:\n"
-            + "\n".join(left),
+            "a `.<name>.replaced` or `.<name>.integrate` folder, or one named like it, is among "
+            "the atlas's texts, so no base can be taken (a real leftover is named with the "
+            "commands that finish it, a look-alike with a hint to inspect it):\n" + "\n".join(left),
             2,
         )
     return {
