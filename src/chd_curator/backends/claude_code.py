@@ -87,6 +87,35 @@ USAGE_NAMES: Final = (
 )
 
 
+def _is_api_outage(data: dict[str, Any]) -> bool:
+    """True for the ``api_error`` shapes ``claude`` 2.1.332 was measured to print (2026-11-30)
+    when the API is unreachable or overloaded: ``is_error`` true, ``terminal_reason``
+    ``"api_error"``, and either an ``api_error_status`` of 429 or 500 and above, or no status and
+    ``api_error`` ``"connection_failed"``. Other statuses (400, 401, 403, 404), other
+    ``api_error`` values and everything else are not an outage."""
+    if data.get("is_error") is not True or data.get("terminal_reason") != "api_error":
+        return False
+    status = data.get("api_error_status")
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status == 429 or status >= 500
+    return status is None and data.get("api_error") == "connection_failed"
+
+
+def _detail(data: dict[str, Any]) -> str:
+    """The result text (or the subtype), cut to 300 characters."""
+    text = data.get("result")
+    return (text if isinstance(text, str) else str(data.get("subtype", "unknown")))[:300]
+
+
+def _result_object(stdout: str) -> dict[str, Any] | None:
+    """``stdout`` as one JSON object, or None when it is not one."""
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _environment() -> dict[str, str]:
     """The caller's environment less ``DROPPED_VARIABLES``; the caller's own is untouched."""
     return {k: v for k, v in os.environ.items() if k not in DROPPED_VARIABLES}
@@ -165,6 +194,9 @@ class ClaudeCode:
                 raise TransientError(f"{who}: claude timed out after {self._timeout:g} s") from None
         seconds = self._clock() - t0
         if proc.returncode != 0:
+            reported = _result_object(proc.stdout)
+            if reported is not None and _is_api_outage(reported):
+                raise TransientError(f"{who}: claude reported {_detail(reported)}")
             lines = [ln.strip() for ln in proc.stderr.splitlines() if ln.strip()]
             last = lines[-1][:300] if lines else "no stderr"
             raise BackendError(f"{who}: claude exited {proc.returncode}: {last}")
@@ -176,8 +208,9 @@ class ClaudeCode:
             raise BackendError(f"{who}: the claude output is not a JSON object")
         text = data.get("result")
         if data.get("is_error") is True:
-            detail = text if isinstance(text, str) else str(data.get("subtype", "unknown"))
-            raise BackendError(f"{who}: claude reported an error: {detail[:300]}")
+            if _is_api_outage(data):
+                raise TransientError(f"{who}: claude reported {_detail(data)}")
+            raise BackendError(f"{who}: claude reported an error: {_detail(data)}")
         if not isinstance(text, str):
             raise BackendError(f"{who}: the claude output has no result text")
         meta: dict[str, Any] = {

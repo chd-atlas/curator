@@ -1103,3 +1103,67 @@ def test_the_row_is_marked_only_where_ask_changed_an_attribution(  # R-SWA-62 (5
     summary, rows, _ = _ask_batch(tmp_path / "j", p.root, cli, [kept], "judge")
     assert summary.failed == [], rows
     assert "attribution" not in rows[0]
+
+
+def _claude_site_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any], exit_code: str
+) -> Any:
+    """`chd-curator ask` over a `claude_code` role whose stub `claude` prints `reply` and exits
+    `exit_code`; the backoff sleeps are skipped."""
+    import os
+    import sys
+
+    real = ask_module.ask
+    monkeypatch.setattr(ask_module, "ask", lambda *a, **k: real(*a, **k, sleep=lambda _s: None))
+    monkeypatch.setenv("PATH", f"{HERE / 'fakes'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CLAUDE_STUB_PYTHON", sys.executable)
+    monkeypatch.setenv("STUB_LOG", str(tmp_path / "log.json"))
+    monkeypatch.setenv("STUB_EXIT", exit_code)
+    monkeypatch.setenv("STUB_REPLY", json.dumps(reply))
+    for name in ("SLURM_JOB_ID", "LSB_JOBID", "PBS_JOBID"):
+        monkeypatch.delenv(name, raising=False)
+    site = tmp_path / "site.yaml"
+    site.write_text(
+        "roles:\n  triage-screen:\n    id: cc\n    kind: claude_code\n"
+        "    model: claude-haiku-5-5\n    context_tokens: 100000\n    concurrency: 1\n"
+    )
+    return runner.invoke(
+        app,
+        ["ask", "--role", "triage-screen", "--requests",
+         str(requests_file(tmp_path, [PMID, "PMID:91000002"])),
+         "--answers", str(tmp_path / "a.jsonl"), "--site", str(site),
+         "--root", str(RULES_ROOT), "--shadow"],
+    )  # fmt: skip
+
+
+# Synthetic, shaped like claude 2.1.332's measured api_error output (fields only).
+_CC_OVERLOADED = {
+    "is_error": True,
+    "terminal_reason": "api_error",
+    "api_error_status": 529,
+    "api_error_type": "overloaded_error",
+    "result": "API Error: 529 Overloaded.",
+}
+
+
+@pytest.mark.parametrize(
+    ("reply", "exit_code", "code"),
+    [
+        (_CC_OVERLOADED, "1", 75),
+        (_CC_OVERLOADED, "0", 75),
+        ({**_CC_OVERLOADED, "api_error_status": 401, "result": "API Error: 401"}, "1", 1),
+        ({"is_error": True, "result": "Prompt is too long"}, "0", 1),
+    ],
+    ids=["529-exit-1", "529-exit-0", "401", "too-long"],
+)
+def test_a_claude_code_api_outage_exits_75_through_ask_and_other_errors_exit_1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reply: dict[str, Any],
+    exit_code: str,
+    code: int,
+) -> None:
+    result = _claude_site_ask(tmp_path, monkeypatch, reply, exit_code)
+    assert result.exit_code == code, result.output
+    rows = [json.loads(x) for x in (tmp_path / "a.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 and all("error" in r for r in rows)

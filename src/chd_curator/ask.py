@@ -31,7 +31,11 @@ file written with an error row for every request not asked, then ``AskStopped`` 
   the answer is checked (``_attribute``; R-SWA-53), never taken from the model, and the row says
   ``"attribution": "set by ask"`` only when that changed a value the model wrote.
 * **Retry.** At most two, each with the errors appended verbatim to the ``user`` text. A
-  transient backend error is not a retry: it backs off 5, 20, 60 s and then gives up.
+  transient backend error is not a retry: it backs off 5, 20, 60 s and then gives up. For
+  ``claude_code`` an outage is the CLI's own ``api_error`` report (HTTP 429 or 5xx, or a failed
+  connection) or a timeout; the CLI retries inside each call before it reports (measured with
+  2.1.332 on 2026-11-30: 170-187 s per call), so a persistent outage costs up to four such calls
+  plus the 85 s of backoff before the request gets its error row.
 
 ``attempts`` counts the answers the backend returned (a transient error returns none).
 ``usage`` and ``seconds`` sum those answers, on an answer row and an error row alike; a cache
