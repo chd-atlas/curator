@@ -28,7 +28,8 @@
 #   CHD_CURATOR          the chd-curator executable (default: chd-curator on PATH)
 #   CHD_CURATOR_PYTHON   the interpreter that runs `python -m chd_curator.jobs` (default, in
 #                        this order: the interpreter named in chd-curator's shebang when line 1
-#                        names a python and it is executable; else the `python` in the folder
+#                        names a python and it is executable, or names one through `env`
+#                        and `command -v` resolves it; else the `python` in the folder
 #                        of chd-curator's resolved path (symlinks followed) when executable;
 #                        else python3). It must be able to import chd_curator, else exit 2.
 #   SERVE_SLOTS          parallel requests the server handles (default 4)
@@ -118,6 +119,23 @@ server_log_tail() {
   [[ -f "$WORKDIR/server.log" ]] && { echo "--- last lines of $WORKDIR/server.log ---" >&2; tail -n 20 "$WORKDIR/server.log" >&2; }
 }
 
+# The python a `#!/usr/bin/env [options] NAME` line names: the first word after env that is not
+# an option or a VAR=value, resolved with `command -v`; printed only when it is an executable
+# whose name contains "python". Prints nothing (and fails) otherwise.
+shebang_env_python() {
+  local -a words
+  local word found
+  read -ra words <<< "${1#\#!}"
+  for word in "${words[@]:1}"; do
+    [[ "$word" == -* || "$word" == *=* ]] && continue
+    found="$(command -v -- "$word" 2>/dev/null)" || return 1
+    [[ -x "$found" && "$(basename "$found")" == *python* ]] || return 1
+    printf '%s' "$found"
+    return 0
+  done
+  return 1
+}
+
 main() {
   set -uo pipefail
   local site="" role="" model="" server_args="" have_args=0
@@ -145,8 +163,18 @@ main() {
     # Order: (1) the shebang's interpreter, when line 1 names a python that is executable (pip
     # --user and uv tool launchers); (2) else the `python` beside the RESOLVED launcher, which
     # covers pip's long-path launcher (`#!/bin/sh` plus an exec line, so no shebang names a
-    # python) and a moved venv; (3) else python3.
-    if [[ "$first" =~ ^#!.*python ]] && { py="${first#\#!}"; py="${py%% *}"; [[ -x "$py" ]]; }; then
+    # python) and a moved venv; (3) else python3. A `#!/usr/bin/env python3` shebang is case (1)
+    # through `env`: the python `command -v` finds for the word env names (R-MS-5), only when it
+    # is an executable named python*; any other env target falls through to (2).
+    if [[ "$first" =~ ^#![[:space:]]*([^[:space:]]*/)?env([[:space:]]|$) ]]; then
+      # An env shebang names its interpreter in the NEXT word, never in the first (R-MS-5).
+      py="$(shebang_env_python "$first")" || py=""
+    elif [[ "$first" =~ ^#!.*python ]] && { py="${first#\#!}"; py="${py%% *}"; [[ -x "$py" ]]; }; then
+      :
+    else
+      py=""
+    fi
+    if [[ -n "$py" && -x "$py" ]]; then
       :
     elif [[ -n "$exe" ]] && real="$(readlink -f -- "$exe" 2>/dev/null || printf '%s' "$exe")" \
          && [[ -x "$(dirname "$real")/python" ]]; then

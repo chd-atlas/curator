@@ -667,3 +667,44 @@ def test_an_interpreter_that_cannot_import_chd_curator_is_named_not_blamed_on_th
     assert done.returncode == 2
     assert "python3" in done.stderr and "cannot import chd_curator" in done.stderr
     assert "settings.server_args" not in done.stderr
+
+
+def test_an_env_shebang_resolves_to_the_python_it_names_not_to_env(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """R-MS-5: `#!/usr/bin/env python3` cut at its first space gave `/usr/bin/env`, which is
+    executable, won, and failed the import check naming `env`. The python `env` would find on
+    PATH is the interpreter. When `env` names something that is not a python, the shebang names
+    no interpreter and the `python` beside the resolved launcher is used."""
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    marker = tmp_path / "python3-used"
+    _marker_python(shim / "python3", marker)
+    folder = tmp_path / "env-bin"
+    folder.mkdir()
+    launcher = folder / "chd-curator"
+    launcher.write_text("#!/usr/bin/env python3\nfrom chd_curator.cli import app\napp()\n")
+    launcher.chmod(0o755)
+    env = {k: v for k, v in kit.items() if k != "CHD_CURATOR_PYTHON"}
+    env["CHD_CURATOR"] = str(launcher)
+    env["PATH"] = f"{shim}:{_SYSTEM_PATH}"
+
+    done = _run(tmp_path, env)
+
+    assert "/usr/bin/env" not in done.stderr
+    assert done.returncode == 0, done.stderr
+    assert marker.is_file()  # the helpers ran under the python3 that env resolves
+
+    beside = tmp_path / "beside-marker"
+    folder2 = tmp_path / "env-sh-bin"
+    folder2.mkdir()
+    sh_launcher = folder2 / "chd-curator"
+    sh_launcher.write_text(f'#!/usr/bin/env sh\nexec "{sys.executable}" -m chd_curator "$@"\n')
+    sh_launcher.chmod(0o755)
+    _marker_python(folder2 / "python", beside)
+
+    done = _asked_on_system_path(tmp_path, kit, sh_launcher)
+
+    assert "/usr/bin/env" not in done.stderr
+    assert done.returncode == 0, done.stderr
+    assert beside.is_file()  # env named sh, not a python: the python beside the launcher
