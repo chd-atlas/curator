@@ -579,6 +579,7 @@ def test_the_cli_has_no_command_or_option_that_approves() -> None:
         "integrate",
         "job-script",
         "report",
+        "site-init",
         "qualify",  # its one subcommand, `triage`, scores and proposes; it writes nothing
     }
     forbidden = {"--approve", "--by", "--on"}
