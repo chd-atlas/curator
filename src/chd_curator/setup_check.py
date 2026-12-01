@@ -51,6 +51,10 @@ class Finding:
     fix: str = ""
     command: str | None = None
 
+    def __post_init__(self) -> None:
+        if not self.ok and not self.fix:
+            raise ValueError(f"check {self.name!r} failed with no fix to show")
+
 
 def running_curator() -> tuple[str, str | None]:
     """The running curator's version and the commit it was installed from (``None`` if not VCS)."""
@@ -181,6 +185,8 @@ def _check_claude(site: Site) -> Finding:
         text = detail[0] if detail else f"exit {done.returncode}"
     except FileNotFoundError:
         ok, text = False, "claude is not on PATH"
+    except OSError as exc:
+        ok, text = False, f"claude cannot run: {exc.strerror or exc}"
     except subprocess.TimeoutExpired:
         ok, text = False, "claude --version did not answer in 10 s"
     if ok:
@@ -236,8 +242,19 @@ def _check_results(site: Site) -> Finding:
     if site.results is None:
         return _problem("results", "no results in the site file", "add results to the site file")
     path = site.results
-    if path.exists() and not path.is_dir():
-        return _problem("results", f"{path} is not a folder", "point results at a folder")
+    try:
+        if path.exists() and not path.is_dir():
+            return _problem("results", f"{path} is not a folder", "point results at a folder")
+        return _results_location(site, path)
+    except OSError as exc:
+        return _problem(
+            "results",
+            f"cannot look at {path}: {exc.strerror or exc}",
+            "choose a results folder you can reach, or fix the permissions above it",
+        )
+
+
+def _results_location(site: Site, path: Path) -> Finding:
     if site.atlas is not None:
         real, atlas = Path(os.path.realpath(path)), Path(os.path.realpath(site.atlas))
         if real == atlas or atlas in real.parents:
@@ -274,7 +291,14 @@ def _expand(path: str, work: str, home: str) -> str | None:
 def _cluster_paths(spec: ClusterSpec) -> tuple[Finding, _Paths | None]:
     code, out = _ssh(spec.host, 'printf "%s\\n%s\\n" "${WORK-}" "$HOME"')
     if code != 0:
-        return _problem("cluster-paths", f"cannot read WORK and HOME: {out.strip()}", ""), None
+        return (
+            _problem(
+                "cluster-paths",
+                f"cannot read WORK and HOME: {out.strip()}",
+                f"make sure ssh {spec.host} runs a command without a prompt, then check again",
+            ),
+            None,
+        )
     lines = out.split("\n")
     work, home = (lines + ["", ""])[:2]
     paths = _Paths(
@@ -338,7 +362,11 @@ def check_cluster_curator_again(spec: ClusterSpec) -> Finding:
     """The ``cluster-curator`` check alone, for after ``--fix``."""
     _, paths = _cluster_paths(spec)
     if paths is None or paths.folder is None:
-        return _problem("cluster-curator", "skipped: cluster paths unresolved", "")
+        return _problem(
+            "cluster-curator",
+            "skipped: cluster paths unresolved",
+            "fix the cluster-paths line first",
+        )
     return _check_curator(spec, paths.folder)
 
 
@@ -365,13 +393,12 @@ def _expected_files(site: Site) -> list[tuple[str, int]] | None:
 
 def _check_model_files(site: Site, spec: ClusterSpec, model: str) -> Finding:
     folder, _, base = model.rpartition("/")
-    code, out = _ssh(spec.host, f"cd {shlex.quote(folder)} && stat -c '%s %n' -- *")
+    code, out = _ssh(spec.host, f"cd {shlex.quote(folder)} && stat -L -c '%s %n' -- *")
     listing: dict[str, int] = {}
-    if code == 0:
-        for line in out.splitlines():
-            size, _, name = line.partition(" ")
-            if size.isdigit() and name:
-                listing[name] = int(size)
+    for line in out.splitlines():  # a broken link makes stat exit 1 but the rest still lists
+        size, _, name = line.partition(" ")
+        if size.isdigit() and name:
+            listing[name] = int(size)
     if base not in listing:
         return _problem(
             "model-files",
@@ -433,18 +460,19 @@ def _cluster_checks(site: Site, spec: ClusterSpec) -> list[Finding]:
                 f"cannot reach {spec.host}: {out.strip()}",
                 "set up key-based ssh to the host (BatchMode: no password prompt)",
             ),
-            *[_problem(n, why, "") for n in names],
+            *[_problem(n, why, "fix the ssh line first") for n in names],
         ]
     found = [Finding("ssh", True, f"{spec.host} answers")]
     paths_finding, paths = _cluster_paths(spec)
     found.append(paths_finding)
     skipped = "skipped: cluster paths unresolved"
+    first = "fix the cluster-paths line first"
     if paths is None or paths.folder is None:
-        found.append(_problem("cluster-curator", skipped, ""))
+        found.append(_problem("cluster-curator", skipped, first))
     else:
         found.append(_check_curator(spec, paths.folder))
     if paths is None or paths.llama is None:
-        found.append(_problem("llama-server", skipped, ""))
+        found.append(_problem("llama-server", skipped, first))
     else:
         code, _ = _ssh(spec.host, f"test -x {shlex.quote(paths.llama)}")
         found.append(
@@ -457,7 +485,7 @@ def _cluster_checks(site: Site, spec: ClusterSpec) -> list[Finding]:
             )
         )
     if paths is None or paths.model is None:
-        found.append(_problem("model-files", skipped, ""))
+        found.append(_problem("model-files", skipped, first))
     else:
         found.append(_check_model_files(site, spec, paths.model))
     found.append(_check_partition(spec))

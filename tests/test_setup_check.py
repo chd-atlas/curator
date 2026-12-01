@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -111,6 +112,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FAKE_SSH_WORK", str(work))
     monkeypatch.setenv("FAKE_SSH_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("FAKE_SINFO_LIMIT", "4:00:00")
+    monkeypatch.setenv("FAKE_SINFO_PARTITION", "cpu")
     monkeypatch.setenv("FAKE_SBATCH_LOG", str(tmp_path / "sbatch.log"))
     monkeypatch.setenv("FAKE_UV_LOG", str(tmp_path / "uv.log"))
     monkeypatch.setenv("FAKE_UV_PYTHON", sys.executable)
@@ -379,3 +381,118 @@ def test_a_role_the_site_does_not_define_fails_the_roles_line(env: Path) -> None
     assert _lines(out)["roles"].startswith("FAIL")
     assert "judge" in out.split("roles:")[1].split("claude:")[0]
     assert "fix: add roles.judge to the site file (chd-curator site-init lists the choices)" in out
+
+
+def _every_failure_has_a_fix(out: str) -> None:
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("FAIL "):
+            assert lines[i + 1].startswith("     fix: "), line
+
+
+def test_a_finding_that_failed_must_say_how_to_fix_it() -> None:
+    with pytest.raises(ValueError):
+        setup_check.Finding("x", False, "broke")
+    assert setup_check.Finding("x", True, "fine").fix == ""
+
+
+@pytest.mark.parametrize("mode", ["unset-work", "ssh-down", "read-fails"])
+def test_every_failing_line_is_followed_by_its_fix(
+    env: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    if mode == "unset-work":
+        monkeypatch.setenv("FAKE_SSH_WORK", "")
+    else:
+        real = setup_check._ssh
+
+        def ssh(host: str, command: str) -> tuple[int, str]:
+            if mode == "ssh-down" or "HOME" in command:
+                return 255, "no route"
+            return real(host, command)
+
+        monkeypatch.setattr(setup_check, "_ssh", ssh)
+    code, out = _check(env)
+    assert code == 2 and "FAIL" in out
+    _every_failure_has_a_fix(out)
+
+
+def test_a_fix_after_the_recheck_fails_still_has_its_fix_line(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        setup_check,
+        "check_cluster_curator_again",
+        lambda spec: setup_check.Finding("cluster-curator", False, "skipped", "fix the ssh line"),
+    )
+    monkeypatch.setattr(setup_check, "running_curator", lambda: ("0.0.1", "ab" * 20))
+    code, out = _check(env, "--fix", input="y\n")
+    _every_failure_has_a_fix(out)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can enter any folder")
+def test_an_unreadable_parent_is_a_finding_not_a_traceback(env: Path, tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    env.write_text(
+        env.read_text().replace(f"results: {tmp_path / 'results'}", f"results: {locked / 'r'}")
+    )
+    locked.chmod(0)
+    try:
+        result = runner.invoke(app, ["check-setup", "--site", str(env)])
+    finally:
+        locked.chmod(0o700)
+    assert (
+        result.exit_code == 2
+        and result.exception is None
+        or isinstance(result.exception, SystemExit)
+    )
+    assert _lines(result.output)["results"].startswith("FAIL")
+    _every_failure_has_a_fix(result.output)
+
+
+def test_a_claude_that_cannot_run_is_a_finding_not_a_traceback(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = subprocess.run
+
+    def run(cmd: list[str], *a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "claude":
+            raise PermissionError(13, "Permission denied")
+        return real(cmd, *a, **kw)  # type: ignore[call-overload,no-any-return]
+
+    monkeypatch.setattr(setup_check.subprocess, "run", run)
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["claude"].startswith("FAIL")
+    _every_failure_has_a_fix(out)
+
+
+def test_weights_reached_through_a_symlink_are_sized_as_the_file(env: Path, tmp_path: Path) -> None:
+    models = tmp_path / "work" / "models"
+    real = tmp_path / "shared.gguf"
+    (models / QWEN_FILE).rename(real)
+    (models / QWEN_FILE).symlink_to(real)
+    (models / "dangling.gguf").symlink_to(tmp_path / "nowhere")
+    code, out = _check(env)
+    assert code == 0, out
+    assert _lines(out)["model-files"].startswith("ok")
+
+
+def test_a_bare_enter_does_not_run_the_install(env: Path, tmp_path: Path) -> None:
+    venv = tmp_path / "work" / "curator" / f"curator-v{VERSION}"
+    (venv / "bin" / "python").unlink()
+    code, out = _check(env, "--fix", input="\n")
+    assert code == 2 and "[y/N]" in out
+    assert not (tmp_path / "uv.log").exists()
+
+
+def test_the_cluster_calls_go_through_ssh_with_batch_options(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # sinfo exists only on the fake cluster's PATH, and answers only for the site's partition
+    monkeypatch.setenv("FAKE_SINFO_PARTITION", "gpu")
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["partition"].startswith("FAIL")
+    monkeypatch.setenv("FAKE_SINFO_PARTITION", "cpu")
+    assert shutil.which("sinfo") is None
+    code, out = _check(env)
+    assert code == 0, out

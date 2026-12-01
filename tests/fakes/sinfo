@@ -1,4 +1,0 @@
-#!/bin/sh
-# Stand-in for `sinfo -h -p <partition> -o %l`: prints FAKE_SINFO_LIMIT (nothing when unset).
-[ -n "${FAKE_SINFO_LIMIT-}" ] && echo "$FAKE_SINFO_LIMIT"
-exit 0

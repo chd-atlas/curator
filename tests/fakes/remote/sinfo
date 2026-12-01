@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for `sinfo -h -p <partition> -o %l`, on the fake cluster only: answers FAKE_SINFO_LIMIT
+# when asked for exactly the partition FAKE_SINFO_PARTITION, and nothing for any other.
+[ "$1 $2 $3 $4 $5" = "-h -p ${FAKE_SINFO_PARTITION-} -o %l" ] || exit 0
+[ -n "${FAKE_SINFO_LIMIT-}" ] && echo "$FAKE_SINFO_LIMIT"
+exit 0
