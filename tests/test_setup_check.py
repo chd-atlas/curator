@@ -368,3 +368,14 @@ def test_atlas_behind_origin_dev_is_a_warning(env: Path, tmp_path: Path) -> None
 def test_a_missing_site_argument_with_no_default_exits_2() -> None:
     result = runner.invoke(app, ["check-setup"], env={"CHD_CURATOR_SITE": ""})
     assert result.exit_code == 2 and "--site" in result.output
+
+
+def test_a_role_the_site_does_not_define_fails_the_roles_line(env: Path) -> None:
+    text = env.read_text().replace("  judge:\n    use: claude-opus-5-5\n", "")
+    assert "judge:" not in text
+    env.write_text(text)
+    code, out = _check(env)
+    assert code == 2
+    assert _lines(out)["roles"].startswith("FAIL")
+    assert "judge" in out.split("roles:")[1].split("claude:")[0]
+    assert "fix: add roles.judge to the site file (chd-curator site-init lists the choices)" in out

@@ -24,6 +24,7 @@ from typing import Any, Final
 
 from chd_curator.register import RegisterError, find_entry, load_register
 from chd_curator.register import allowed as allowed
+from chd_curator.roles import ROLES
 from chd_curator.site import ClusterSpec, Site, SiteError, load_site, model_key
 
 DISTRIBUTION: Final = "chd-curator"
@@ -146,16 +147,24 @@ def _site_checks(site: Site, shadow_roles: Sequence[str]) -> list[Finding]:
         else:
             parts.append(f"{role}={key}")
             bad.append(role)
-    if bad:
-        out.append(
-            _problem(
-                "roles",
-                "; ".join(parts) + f"; not qualified: {', '.join(bad)}",
+    missing = [r for r in ROLES if r not in site.roles]
+    if bad or missing:
+        notes = [f"not qualified: {', '.join(bad)}"] if bad else []
+        fixes = (
+            [
                 "use a register entry whose verdict is pass or reference for "
                 + ", ".join(bad)
-                + " (use: <entry name>)",
-            )
+                + " (use: <entry name>)"
+            ]
+            if bad
+            else []
         )
+        for role in missing:
+            notes.append(f"{role} is not defined")
+            fixes.append(
+                f"add roles.{role} to the site file (chd-curator site-init lists the choices)"
+            )
+        out.append(_problem("roles", "; ".join([*parts, *notes]), "; ".join(fixes)))
     else:
         out.append(Finding("roles", True, "; ".join(parts)))
     return out
