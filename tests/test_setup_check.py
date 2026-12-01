@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -396,7 +397,7 @@ def test_a_finding_that_failed_must_say_how_to_fix_it() -> None:
     assert setup_check.Finding("x", True, "fine").fix == ""
 
 
-@pytest.mark.parametrize("mode", ["unset-work", "ssh-down", "read-fails"])
+@pytest.mark.parametrize("mode", ["unset-work", "ssh-down", "read-fails", "multi-line"])
 def test_every_failing_line_is_followed_by_its_fix(
     env: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -406,6 +407,8 @@ def test_every_failing_line_is_followed_by_its_fix(
         real = setup_check._ssh
 
         def ssh(host: str, command: str) -> tuple[int, str]:
+            if mode == "multi-line":  # ssh's warnings come first; the reason is the last line
+                return 255, "Warning: noise\n\nssh: no route to host\n"
             if mode == "ssh-down" or "HOME" in command:
                 return 255, "no route"
             return real(host, command)
@@ -496,3 +499,114 @@ def test_the_cluster_calls_go_through_ssh_with_batch_options(
     assert shutil.which("sinfo") is None
     code, out = _check(env)
     assert code == 0, out
+
+
+def test_a_work_folder_with_a_space_installs_where_the_fix_says(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # $WORK is read on the cluster and spliced into the install command, so the venv is quoted.
+    spaced = tmp_path / "w ork"
+    (tmp_path / "work").rename(spaced)
+    monkeypatch.setenv("FAKE_SSH_WORK", str(spaced))
+    venv = spaced / "curator" / f"curator-v{VERSION}"
+    shutil.rmtree(venv)
+    code, out = _check(env, "--fix", input="y\n")
+    assert shlex.quote(str(venv)) in out
+    assert code == 0, out
+    assert (venv / "bin" / "chd-curator").exists()
+
+
+def test_fix_replaces_a_half_built_venv(env: Path, tmp_path: Path) -> None:
+    # An install that stopped after `uv venv` (a timeout, no network for `uv pip install`)
+    # leaves the folder; real uv refuses an existing folder without --clear, and so does the fake.
+    venv = tmp_path / "work" / "curator" / f"curator-v{VERSION}"
+    (venv / "bin" / "chd-curator").unlink()
+    code, out = _check(env, "--fix", input="y\n")
+    assert code == 0, out
+    assert (tmp_path / "uv.log").read_text().splitlines()[0].startswith("venv --clear ")
+    assert _lines(out)["cluster-curator"].startswith("ok")
+
+
+def test_the_install_waits_longer_than_a_probe_and_says_what_did_not_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waited: list[object] = []
+
+    def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        waited.append(kw["timeout"])
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(setup_check.subprocess, "run", run)
+    code, out = setup_check.run_remote("login.example.invalid", "true")
+    assert waited == [1800]
+    assert code == 124 and out.startswith("the install did not finish in 1800 s")
+
+
+def test_a_failing_sinfo_is_reported_as_itself(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_SINFO_EXIT", "127")
+    code, out = _check(env)
+    assert code == 2
+    assert _lines(out)["partition"] == (
+        "FAIL sinfo failed on login.example.invalid: sinfo: cannot reach the controller"
+    )
+    assert out.split("partition:")[1].splitlines()[1] == (
+        "     fix: make sinfo runnable in a non-interactive ssh session "
+        "(ssh login.example.invalid sinfo), then check again"
+    )
+
+
+@pytest.mark.parametrize(
+    ("limits", "ok", "shown"),
+    [("7-00:00:00\n2:00:00", False, "2:00:00"), ("7-00:00:00\n4:00:00", True, "4:00:00")],
+)
+def test_a_partition_with_several_limits_is_held_to_its_lowest(
+    env: Path, monkeypatch: pytest.MonkeyPatch, limits: str, ok: bool, shown: str
+) -> None:
+    monkeypatch.setenv("FAKE_SINFO_LIMIT", limits)
+    code, out = _check(env)
+    line = _lines(out)["partition"]
+    assert line.startswith("ok" if ok else "FAIL") and f"allows {shown}," in f"{line},"
+    assert code == (0 if ok else 2)
+
+
+def test_a_llama_server_that_is_a_folder_fails(env: Path) -> None:
+    env.write_text(env.read_text().replace("$WORK/llama/llama-server", "$WORK/llama"))
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["llama-server"].startswith("FAIL")
+
+
+@pytest.mark.parametrize(
+    ("probe", "marker"),
+    [
+        ("model-files", "stat -L"),
+        ("cluster-curator", "/bin/chd-curator"),
+        ("llama-server", "test -f"),
+        ("partition", "sinfo -h"),
+    ],
+)
+@pytest.mark.parametrize("failure", [124, 255])
+def test_an_ssh_failure_in_a_probe_is_not_a_missing_file_or_venv(
+    env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe: str,
+    marker: str,
+    failure: int,
+) -> None:
+    # 255 is ssh's own failure, 124 the probe's timeout: neither says the file or venv is missing
+    real = setup_check._ssh
+
+    def ssh(host: str, command: str, **kw: object) -> tuple[int, str]:
+        if marker in command:
+            return failure, "Warning: noise\nssh: connection reset by peer\n"
+        return real(host, command)
+
+    monkeypatch.setattr(setup_check, "_ssh", ssh)
+    code, out = _check(env, "--fix", input="y\n")
+    assert code == 2
+    assert _lines(out)[probe] == (
+        "FAIL ssh to login.example.invalid failed: ssh: connection reset by peer"
+    )
+    fix = out.split(f"{probe}:")[1].splitlines()[1]
+    assert fix.startswith("     fix: check again; if it repeats, check that ssh ")
+    assert "uv venv" not in out and not (tmp_path / "uv.log").exists()  # no install offered

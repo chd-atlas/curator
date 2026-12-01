@@ -374,7 +374,18 @@ def test_top_level_sections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         ({"cluster": {**CLUSTER, "folder": "$WORK/a,b"}}, "folder"),
         ({"cluster": {**CLUSTER, "model_file": "relative/m.gguf"}}, "model_file"),
         ({"cluster": {**CLUSTER, "modules": ["gcc 12"]}}, "modules"),
+        ({"cluster": {**CLUSTER, "modules": ["-x"]}}, "modules"),
         ({"cluster": {k: v for k, v in CLUSTER.items() if k != "partition"}}, "partition"),
+        # ssh would read a host starting with '-' as an option: ProxyCommand runs HERE
+        ({"cluster": {**CLUSTER, "host": "-oProxyCommand=touch${IFS}x"}}, "cluster.host"),
+        ({"cluster": {**CLUSTER, "host": "login example.invalid"}}, "cluster.host"),
+        # a path reaches the remote shell: no operator, quote, space or $ after the prefix
+        ({"cluster": {**CLUSTER, "folder": "/scratch/a;touch>x;#"}}, "folder"),
+        ({"cluster": {**CLUSTER, "folder": "$WORK/a$b"}}, "folder"),
+        ({"cluster": {**CLUSTER, "llama_server": "~/bin/llama'server"}}, "llama_server"),
+        ({"cluster": {**CLUSTER, "model_file": "$WORK/m`id`.gguf"}}, "model_file"),
+        ({"cluster": {**CLUSTER, "max_hours": True}}, "max_hours"),
+        ({"cluster": {**CLUSTER, "max_hours": 1e6}}, "max_hours"),
         ({"atlas": "relative/atlas"}, "atlas"),
         ({"results": ""}, "results"),
     ],
@@ -384,6 +395,21 @@ def test_the_new_sections_refuse_what_they_cannot_use(
 ) -> None:
     with pytest.raises(SiteError, match=named):
         load_site(_full(tmp_path, **over))
+
+
+def test_the_cluster_section_keeps_odd_but_safe_values(tmp_path: Path) -> None:
+    odd = {
+        **CLUSTER,
+        "host": "me@login-2.example.invalid",
+        "folder": "$WORK/a-b_c.d+e@f~g%h/x",
+        "llama_server": "~/bin/llama-server",
+        "max_hours": 999999,
+    }
+    cluster = load_site(_full(tmp_path, cluster=odd)).cluster
+    assert cluster is not None
+    assert (cluster.host, cluster.folder, cluster.llama_server, cluster.max_hours) == (
+        "me@login-2.example.invalid", "$WORK/a-b_c.d+e@f~g%h/x", "~/bin/llama-server", 999999.0,
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize(

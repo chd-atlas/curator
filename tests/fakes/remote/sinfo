@@ -1,6 +1,11 @@
 #!/bin/sh
-# Stand-in for `sinfo -h -p <partition> -o %l`, on the fake cluster only: answers FAKE_SINFO_LIMIT
-# when asked for exactly the partition FAKE_SINFO_PARTITION, and nothing for any other.
+# Stand-in for `sinfo -h -p <partition> -o %l`, on the fake cluster only. With FAKE_SINFO_EXIT set
+# it fails with that code after two lines of error; otherwise it answers FAKE_SINFO_LIMIT (one line,
+# or several) when asked for exactly the partition FAKE_SINFO_PARTITION, and nothing for any other.
+if [ -n "${FAKE_SINFO_EXIT-}" ]; then
+  printf 'sinfo: a warning first\nsinfo: cannot reach the controller\n\n' >&2
+  exit "$FAKE_SINFO_EXIT"
+fi
 [ "$1 $2 $3 $4 $5" = "-h -p ${FAKE_SINFO_PARTITION-} -o %l" ] || exit 0
 [ -n "${FAKE_SINFO_LIMIT-}" ] && echo "$FAKE_SINFO_LIMIT"
 exit 0

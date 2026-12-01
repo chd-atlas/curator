@@ -72,8 +72,10 @@ _CLUSTER_KEYS: Final = frozenset(
 )
 _CLUSTER_REQUIRED: Final = _CLUSTER_KEYS - {"modules"}
 _MEMORY: Final = re.compile(r"[1-9][0-9]*[KMGT]?")
-_CLUSTER_PATH: Final = re.compile(r"(/|~/|\$WORK/)[^\s,$]+")
-_MODULE: Final = re.compile(r"[A-Za-z0-9_./+-]+")
+# Cluster values reach ssh and a remote shell: an allowlist, never a denylist.
+_HOST: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]*")
+_CLUSTER_PATH: Final = re.compile(r"(/|~/|\$WORK/)[A-Za-z0-9/._+@~%-]+")
+_MODULE: Final = re.compile(r"[A-Za-z0-9_./+][A-Za-z0-9_./+-]*")
 _SECRET_NAME: Final = re.compile(
     r"key|token|secret|password|auth|bearer|pass|credential|cookie", re.I
 )
@@ -307,7 +309,8 @@ def _cluster_path(value: object, where: str) -> str:
     text = _text(value, where)
     if not _CLUSTER_PATH.fullmatch(text):
         raise SiteError(
-            f"{where} must start with /, ~/ or $WORK/ and hold no space, comma or other $: {text!r}"
+            f"{where} must start with /, ~/ or $WORK/ and then hold only letters, digits and "
+            f"/ . _ - + @ ~ %: {text!r}"
         )
     return text
 
@@ -322,8 +325,11 @@ def _cluster(raw: object) -> ClusterSpec:
         if need not in raw:
             raise SiteError(f"cluster.{need} is required")
     host = _text(raw["host"], "cluster.host")
-    if any(c.isspace() for c in host):
-        raise SiteError("cluster.host must not hold whitespace")
+    if not _HOST.fullmatch(host):  # ssh would read a leading '-' as an option
+        raise SiteError(
+            "cluster.host must be a host name or ssh alias: letters, digits, '.', '_', '@' and "
+            f"'-', not starting with '-': {host!r}"
+        )
     memory = _text(raw["memory"], "cluster.memory")
     if not _MEMORY.fullmatch(memory):
         raise SiteError(
@@ -338,7 +344,9 @@ def _cluster(raw: object) -> ClusterSpec:
     names = tuple(_text(m, f"cluster.modules[{i}]") for i, m in enumerate(modules))
     for m in names:
         if not _MODULE.fullmatch(m):
-            raise SiteError(f"cluster.modules: {m!r} is not a module name (no space or comma)")
+            raise SiteError(
+                f"cluster.modules: {m!r} is not a module name (no space or comma; no leading -)"
+            )
     return ClusterSpec(
         host=host,
         folder=_cluster_path(raw["folder"], "cluster.folder"),

@@ -6,8 +6,11 @@ bad setup: a bad setup is what it reports. It never submits a job. The only thin
 the cluster besides read-only probes is the install command of a failing ``cluster-curator`` check,
 and the caller does that only after the user says yes.
 
-Cluster commands go through ``ssh -o BatchMode=yes -o ConnectTimeout=20 <host> <command>``, one
-ssh per check at most, so ``sinfo`` is asked of the cluster and never of this machine.
+Cluster commands go through ``ssh -o BatchMode=yes -o ConnectTimeout=20 -- <host> <command>``,
+one ssh per check at most, so ``sinfo`` is asked of the cluster and never of this machine. A probe
+that ssh itself fails (exit 255, or 124 when it does not answer in time) is reported as an ssh
+failure, never as a missing file. A one-line detail quoting remote output keeps its last
+non-empty line, which is where ssh puts the reason after any warnings.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ DISTRIBUTION: Final = "chd-curator"
 REPOSITORY: Final = "https://github.com/chd-atlas/curator"
 SSH_OPTIONS: Final = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=20")
 SSH_SECONDS: Final = 120
+INSTALL_SECONDS: Final = 1800  # the --fix install, which the user is watching
+_SSH_FAILED: Final = (124, 255)  # 124: _ssh's own timeout; 255: ssh could not run the command
 # Run on the cluster by the venv's own interpreter: its version and the commit it was built from.
 _IDENTITY_CODE: Final = (
     "import importlib.metadata as m, json\n"
@@ -78,12 +83,17 @@ def curator_venv(folder: str, commit: str | None, version: str) -> str:
 def install_command(
     spec: ClusterSpec, commit: str | None, *, version: str = "", folder: str | None = None
 ) -> str:
-    """The command that builds the cluster's curator venv from this curator's commit (or tag)."""
+    """The command that builds the cluster's curator venv from this curator's commit (or tag).
+
+    ``--clear`` replaces a venv folder an earlier, unfinished install left behind (uv refuses an
+    existing folder without it). The paths are quoted: ``folder`` holds ``$WORK`` as the cluster
+    expanded it, which this side does not control."""
     venv = curator_venv(folder if folder is not None else spec.folder, commit, version)
     ref = commit if commit else f"v{version}"
     return (
-        f"uv venv --python 3.12 {venv} && "
-        f'uv pip install --python {venv}/bin/python "git+{REPOSITORY}@{ref}"'
+        f"uv venv --clear --python 3.12 {shlex.quote(venv)} && "
+        f"uv pip install --python {shlex.quote(venv + '/bin/python')} "
+        f'"git+{REPOSITORY}@{ref}"'
     )
 
 
@@ -106,25 +116,54 @@ def parse_time_limit(text: str) -> float | None:
     return days * 24 + seconds / 3600
 
 
-def _ssh(host: str, command: str) -> tuple[int, str]:
+def _ssh(
+    host: str, command: str, *, seconds: int = SSH_SECONDS, late: str | None = None
+) -> tuple[int, str]:
+    """``command``'s exit code and output on ``host``; ``--`` ends ssh's options before it."""
     try:
         done = subprocess.run(
-            ["ssh", *SSH_OPTIONS, host, command],
+            ["ssh", *SSH_OPTIONS, "--", host, command],
             capture_output=True,
             text=True,
-            timeout=SSH_SECONDS,
+            timeout=seconds,
             check=False,
         )
     except FileNotFoundError:
         return 127, "ssh is not installed here"
     except subprocess.TimeoutExpired:
-        return 124, f"no answer from {host} in {SSH_SECONDS} s"
+        return 124, late or f"no answer from {host} in {seconds} s"
     return done.returncode, (done.stdout if done.returncode == 0 else done.stdout + done.stderr)
 
 
 def run_remote(host: str, command: str) -> tuple[int, str]:
-    """Run ``command`` on ``host`` through ssh (the ``--fix`` step); its exit code and output."""
-    return _ssh(host, command)
+    """Run ``command`` on ``host`` through ssh (the ``--fix`` step); its exit code and output.
+
+    It waits ``INSTALL_SECONDS``, not a probe's ``SSH_SECONDS``: the host has answered every
+    probe by then, so running out of time means the install did not finish."""
+    return _ssh(
+        host,
+        command,
+        seconds=INSTALL_SECONDS,
+        late=(
+            f"the install did not finish in {INSTALL_SECONDS} s; check again, and --fix "
+            "replaces a half-built venv"
+        ),
+    )
+
+
+def _last_line(text: str) -> str:
+    """The last non-empty line of ``text``: ssh's reason follows its warnings."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else "no output"
+
+
+def _ssh_problem(name: str, host: str, out: str) -> Finding:
+    """A probe that ssh could not run: the ssh line passed, so this is transient or ssh's own."""
+    return _problem(
+        name,
+        f"ssh to {host} failed: {_last_line(out)}",
+        f"check again; if it repeats, check that ssh {host} runs a command without a prompt",
+    )
 
 
 def _problem(name: str, detail: str, fix: str, command: str | None = None) -> Finding:
@@ -294,7 +333,7 @@ def _cluster_paths(spec: ClusterSpec) -> tuple[Finding, _Paths | None]:
         return (
             _problem(
                 "cluster-paths",
-                f"cannot read WORK and HOME: {out.strip()}",
+                f"cannot read WORK and HOME: {_last_line(out)}",
                 f"make sure ssh {spec.host} runs a command without a prompt, then check again",
             ),
             None,
@@ -336,6 +375,8 @@ def _check_curator(spec: ClusterSpec, folder: str) -> Finding:
         f"test -x {shlex.quote(venv)}/bin/chd-curator && "
         f"{shlex.quote(venv)}/bin/python -I -c {shlex.quote(_IDENTITY_CODE)}",
     )
+    if code in _SSH_FAILED:
+        return _ssh_problem("cluster-curator", spec.host, out)  # no install for a dropped line
     if code != 0:
         return _problem(
             "cluster-curator",
@@ -394,6 +435,8 @@ def _expected_files(site: Site) -> list[tuple[str, int]] | None:
 def _check_model_files(site: Site, spec: ClusterSpec, model: str) -> Finding:
     folder, _, base = model.rpartition("/")
     code, out = _ssh(spec.host, f"cd {shlex.quote(folder)} && stat -L -c '%s %n' -- *")
+    if code in _SSH_FAILED:
+        return _ssh_problem("model-files", spec.host, out)
     listing: dict[str, int] = {}
     for line in out.splitlines():  # a broken link makes stat exit 1 but the rest still lists
         size, _, name = line.partition(" ")
@@ -428,36 +471,44 @@ def _check_model_files(site: Site, spec: ClusterSpec, model: str) -> Finding:
 
 def _check_partition(spec: ClusterSpec) -> Finding:
     code, out = _ssh(spec.host, f"sinfo -h -p {shlex.quote(spec.partition)} -o %l")
-    lines = [ln.strip() for ln in out.splitlines() if ln.strip()] if code == 0 else []
-    if code != 0 or not lines:
+    if code in _SSH_FAILED:
+        return _ssh_problem("partition", spec.host, out)
+    if code != 0:
+        return _problem(
+            "partition",
+            f"sinfo failed on {spec.host}: {_last_line(out)}",
+            f"make sinfo runnable in a non-interactive ssh session (ssh {spec.host} sinfo), "
+            "then check again",
+        )
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if not lines:
         return _problem(
             "partition",
             f"{spec.host} knows no partition {spec.partition!r}",
             "correct partition in the cluster section",
         )
-    limits = [parse_time_limit(ln) for ln in lines]
-    known = [h for h in limits if h is not None]
+    known = [(h, ln) for ln in lines if (h := parse_time_limit(ln)) is not None]
     if not known:
         return _problem("partition", f"unreadable time limit {lines[0]!r}", "ask the cluster")
-    limit = min(known)
+    limit, shown = min(known)  # several lines (one per node set): the lowest limit binds
     if spec.max_hours > limit:
         return _problem(
             "partition",
-            f"{spec.partition} allows {lines[0]}, max_hours is {spec.max_hours:g}",
+            f"{spec.partition} allows {shown}, max_hours is {spec.max_hours:g}",
             f"lower max_hours to {limit:g} or less, or choose another partition",
         )
-    return Finding("partition", True, f"{spec.partition} allows {lines[0]}")
+    return Finding("partition", True, f"{spec.partition} allows {shown}")
 
 
 def _cluster_checks(site: Site, spec: ClusterSpec) -> list[Finding]:
     code, out = _ssh(spec.host, "true")
     if code != 0:
-        why = f"skipped: ssh failed ({out.strip()})"
+        why = f"skipped: ssh failed ({_last_line(out)})"
         names = ("cluster-paths", "cluster-curator", "llama-server", "model-files", "partition")
         return [
             _problem(
                 "ssh",
-                f"cannot reach {spec.host}: {out.strip()}",
+                f"cannot reach {spec.host}: {_last_line(out)}",
                 "set up key-based ssh to the host (BatchMode: no password prompt)",
             ),
             *[_problem(n, why, "fix the ssh line first") for n in names],
@@ -474,16 +525,20 @@ def _cluster_checks(site: Site, spec: ClusterSpec) -> list[Finding]:
     if paths is None or paths.llama is None:
         found.append(_problem("llama-server", skipped, first))
     else:
-        code, _ = _ssh(spec.host, f"test -x {shlex.quote(paths.llama)}")
-        found.append(
-            Finding("llama-server", True, f"{paths.llama} is executable")
-            if code == 0
-            else _problem(
-                "llama-server",
-                f"{paths.llama} is not an executable file",
-                "correct llama_server in the cluster section",
+        llama = shlex.quote(paths.llama)
+        code, out = _ssh(spec.host, f"test -f {llama} && test -x {llama}")  # a folder passes -x
+        if code == 0:
+            found.append(Finding("llama-server", True, f"{paths.llama} is executable"))
+        elif code in _SSH_FAILED:
+            found.append(_ssh_problem("llama-server", spec.host, out))
+        else:
+            found.append(
+                _problem(
+                    "llama-server",
+                    f"{paths.llama} is not an executable file",
+                    "correct llama_server in the cluster section",
+                )
             )
-        )
     if paths is None or paths.model is None:
         found.append(_problem("model-files", skipped, first))
     else:
