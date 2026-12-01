@@ -2468,7 +2468,12 @@ def check_setup(
         cluster = load_site(path).cluster
         if cluster is not None:
             typer.echo(f"Remote command: {failing.command}")
-            if typer.confirm(f"Run it on {cluster.host}?", default=False):
+            try:
+                yes = typer.confirm(f"Run it on {cluster.host}?", default=False)
+            except typer.Abort:  # stdin at its end, or ctrl-C: a no
+                typer.echo("\nno answer: nothing was run")
+                yes = False
+            if yes:
                 code, output = setup_check_mod.run_remote(cluster.host, failing.command)
                 if output.strip():
                     typer.echo(output.rstrip())

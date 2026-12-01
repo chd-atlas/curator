@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from chd_curator import setup_check
 from chd_curator.cli import app
-from chd_curator.register import load_register
+from chd_curator.register import RegisterError, load_register
 from chd_curator.setup_check import parse_time_limit
 
 runner = CliRunner()
@@ -114,6 +114,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FAKE_SSH_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("FAKE_SINFO_LIMIT", "4:00:00")
     monkeypatch.setenv("FAKE_SINFO_PARTITION", "cpu")
+    monkeypatch.setenv("FAKE_SINFO_LOG", str(tmp_path / "sinfo.log"))
     monkeypatch.setenv("FAKE_SBATCH_LOG", str(tmp_path / "sbatch.log"))
     monkeypatch.setenv("FAKE_UV_LOG", str(tmp_path / "uv.log"))
     monkeypatch.setenv("FAKE_UV_PYTHON", sys.executable)
@@ -310,11 +311,12 @@ def test_a_missing_reviewer_atlas_or_results_each_fail_with_a_fix(
         assert f"fix: add {key} to the site file" in out
 
 
-def test_results_inside_the_atlas_fails_and_is_never_created(env: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("inside", ["atlas/out", "atlas"])
+def test_results_inside_the_atlas_fails_and_is_never_created(
+    env: Path, tmp_path: Path, inside: str
+) -> None:
     env.write_text(
-        env.read_text().replace(
-            f"results: {tmp_path / 'results'}", f"results: {tmp_path / 'atlas' / 'out'}"
-        )
+        env.read_text().replace(f"results: {tmp_path / 'results'}", f"results: {tmp_path / inside}")
     )
     code, out = _check(env)
     assert code == 2 and _lines(out)["results"].startswith("FAIL")
@@ -350,6 +352,7 @@ def test_fix_runs_only_after_yes(
     assert len(calls) == 2 and calls[0].startswith("venv")
     assert out.count("cluster-curator:") == 2  # the failing line, then the re-check
     assert _lines(out)["cluster-curator"].startswith("ok")
+    assert not (tmp_path / "sbatch.log").exists()
 
 
 def test_check_setup_never_calls_sbatch(env: Path, tmp_path: Path) -> None:
@@ -358,14 +361,27 @@ def test_check_setup_never_calls_sbatch(env: Path, tmp_path: Path) -> None:
     assert not (tmp_path / "sbatch.log").exists()
 
 
-def test_atlas_behind_origin_dev_is_a_warning(env: Path, tmp_path: Path) -> None:
+def test_how_far_the_atlas_is_behind_is_a_note_never_a_failure(env: Path, tmp_path: Path) -> None:
     atlas = tmp_path / "atlas"
     _git(atlas, "commit", "-q", "--allow-empty", "-m", "y")
     _git(atlas, "update-ref", "refs/remotes/origin/dev", "HEAD")
     _git(atlas, "reset", "-q", "--hard", "HEAD~1")
     code, out = _check(env)
     assert code == 0, out
-    assert "1 commits behind origin/dev as last fetched; git pull" in _lines(out)["atlas"]
+    assert _lines(out)["atlas"].endswith("1 commit behind origin/dev as last fetched; git pull")
+    shutil.rmtree(atlas / ".git")
+    code, out = _check(env)
+    assert code == 0, out
+    assert _lines(out)["atlas"] == "ok chd-atlas runs; not a git checkout"
+
+
+def test_a_missing_atlas_folder_says_to_correct_or_clone_it(env: Path, tmp_path: Path) -> None:
+    env.write_text(
+        env.read_text().replace(f"atlas: {tmp_path / 'atlas'}", f"atlas: {tmp_path / 'gone'}")
+    )
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["atlas"].startswith("FAIL")
+    assert "     fix: correct atlas in the site file, or clone the atlas there" in out
 
 
 def test_a_missing_site_argument_with_no_default_exits_2() -> None:
@@ -444,10 +460,8 @@ def test_an_unreadable_parent_is_a_finding_not_a_traceback(env: Path, tmp_path: 
         result = runner.invoke(app, ["check-setup", "--site", str(env)])
     finally:
         locked.chmod(0o700)
-    assert (
-        result.exit_code == 2
-        and result.exception is None
-        or isinstance(result.exception, SystemExit)
+    assert result.exit_code == 2 and (
+        result.exception is None or isinstance(result.exception, SystemExit)
     )
     assert _lines(result.output)["results"].startswith("FAIL")
     _every_failure_has_a_fix(result.output)
@@ -480,25 +494,28 @@ def test_weights_reached_through_a_symlink_are_sized_as_the_file(env: Path, tmp_
     assert _lines(out)["model-files"].startswith("ok")
 
 
-def test_a_bare_enter_does_not_run_the_install(env: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("answer", ["\n", ""])  # a bare Enter; stdin at EOF
+def test_no_answer_does_not_run_the_install(env: Path, tmp_path: Path, answer: str) -> None:
     venv = tmp_path / "work" / "curator" / f"curator-v{VERSION}"
     (venv / "bin" / "python").unlink()
-    code, out = _check(env, "--fix", input="\n")
-    assert code == 2 and "[y/N]" in out
+    code, out = _check(env, "--fix", input=answer)
+    assert code == 2 and "[y/N]" in out and "Aborted" not in out
     assert not (tmp_path / "uv.log").exists()
 
 
 def test_the_cluster_calls_go_through_ssh_with_batch_options(
-    env: Path, monkeypatch: pytest.MonkeyPatch
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # sinfo exists only on the fake cluster's PATH, and answers only for the site's partition
     monkeypatch.setenv("FAKE_SINFO_PARTITION", "gpu")
     code, out = _check(env)
     assert code == 2 and _lines(out)["partition"].startswith("FAIL")
     monkeypatch.setenv("FAKE_SINFO_PARTITION", "cpu")
-    assert shutil.which("sinfo") is None
     code, out = _check(env)
     assert code == 0, out
+    # the fake answered both times: it is on the fake cluster's PATH only, so ssh reached it
+    log = (tmp_path / "sinfo.log").read_text().splitlines()
+    assert log == ["-h -p cpu -o %l"] * 2
 
 
 def test_a_work_folder_with_a_space_installs_where_the_fix_says(
@@ -610,3 +627,48 @@ def test_an_ssh_failure_in_a_probe_is_not_a_missing_file_or_venv(
     fix = out.split(f"{probe}:")[1].splitlines()[1]
     assert fix.startswith("     fix: check again; if it repeats, check that ssh ")
     assert "uv venv" not in out and not (tmp_path / "uv.log").exists()  # no install offered
+
+
+def test_no_claude_is_fine_when_no_role_uses_claude_code(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = env.read_text()
+    head, _, rest = text.partition("roles:\n")
+    roles = "".join(
+        f"  {r}:\n    id: {r}\n    kind: fake\n    model: m-{r}\n"
+        "    context_tokens: 1000\n    concurrency: 1\n"
+        for r in ROLES
+    )
+    env.write_text(head + "roles:\n" + roles + rest[rest.index("cluster:") :])
+    real = subprocess.run
+
+    def run(cmd: list[str], *a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "claude":
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(cmd, *a, **kw)  # type: ignore[call-overload,no-any-return]
+
+    monkeypatch.setattr(setup_check.subprocess, "run", run)
+    code, out = _check(env)
+    assert _lines(out)["claude"] == "ok claude is not on PATH; no role uses claude_code"
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("broken", ["register", "metadata"])
+def test_a_damaged_install_is_a_finding_not_a_traceback(
+    env: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    def no_register(path: Path | None = None) -> list[object]:
+        raise RegisterError("cannot read register: broken")
+
+    def no_metadata() -> tuple[str, str | None]:
+        raise importlib.metadata.PackageNotFoundError("chd-curator")
+
+    if broken == "register":
+        monkeypatch.setattr(setup_check, "load_register", no_register)
+    else:
+        monkeypatch.setattr(setup_check, "running_curator", no_metadata)
+    result = runner.invoke(app, ["check-setup", "--site", str(env)])
+    assert result.exit_code == 2 and isinstance(result.exception, SystemExit), result.output
+    line = "roles" if broken == "register" else "cluster-curator"
+    assert _lines(result.output)[line].startswith("FAIL")
+    _every_failure_has_a_fix(result.output)

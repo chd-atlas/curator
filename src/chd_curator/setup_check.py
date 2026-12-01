@@ -171,7 +171,6 @@ def _problem(name: str, detail: str, fix: str, command: str | None = None) -> Fi
 
 
 def _site_checks(site: Site, shadow_roles: Sequence[str]) -> list[Finding]:
-    register = load_register()
     out: list[Finding] = []
     if site.reviewer:
         out.append(Finding("site", True, f"loaded; reviewer {site.reviewer}"))
@@ -179,6 +178,17 @@ def _site_checks(site: Site, shadow_roles: Sequence[str]) -> list[Finding]:
         out.append(
             _problem("site", "no reviewer in the site file", "add reviewer to the site file")
         )
+    try:
+        register = load_register()
+    except RegisterError as exc:
+        out.append(
+            _problem(
+                "roles",
+                f"curator's register does not load: {exc}",
+                "reinstall chd-curator; its packaged register is damaged",
+            )
+        )
+        return out
     parts: list[str] = []
     bad: list[str] = []
     for role, spec in site.roles.items():
@@ -241,6 +251,12 @@ def _check_atlas(site: Site) -> Finding:
     if site.atlas is None:
         return _problem("atlas", "no atlas in the site file", "add atlas to the site file")
     atlas = site.atlas
+    if not os.path.isdir(atlas):
+        return _problem(
+            "atlas",
+            f"no atlas checkout at {atlas}",
+            "correct atlas in the site file, or clone the atlas there",
+        )
     cli = atlas / ".venv" / "bin" / "chd-atlas"
     env = {**os.environ, "PYTHONPATH": str(atlas / "src")}
     try:
@@ -260,6 +276,8 @@ def _check_atlas(site: Site) -> Finding:
             f"reinstall the atlas into {atlas}/.venv",
         )
     detail = "chd-atlas runs"
+    if not os.path.exists(atlas / ".git"):
+        return Finding("atlas", True, f"{detail}; not a git checkout")
     try:
         count = subprocess.run(
             ["git", "-C", str(atlas), "rev-list", "--count", "HEAD..origin/dev"],
@@ -273,7 +291,9 @@ def _check_atlas(site: Site) -> Finding:
     if count is None or count.returncode != 0:
         detail += "; origin/dev not fetched"
     elif count.stdout.strip() not in ("", "0"):
-        detail += f"; {count.stdout.strip()} commits behind origin/dev as last fetched; git pull"
+        n = count.stdout.strip()
+        commits = "commit" if n == "1" else "commits"
+        detail += f"; {n} {commits} behind origin/dev as last fetched; git pull"
     return Finding("atlas", True, detail)
 
 
@@ -367,7 +387,14 @@ def _cluster_paths(spec: ClusterSpec) -> tuple[Finding, _Paths | None]:
 
 
 def _check_curator(spec: ClusterSpec, folder: str) -> Finding:
-    version, commit = running_curator()
+    try:
+        version, commit = running_curator()
+    except importlib.metadata.PackageNotFoundError:
+        return _problem(
+            "cluster-curator",
+            "this chd-curator has no install metadata, so its version is unknown",
+            "run check-setup from an installed chd-curator (uv tool install, or pip install)",
+        )
     venv = curator_venv(folder, commit, version)
     command = install_command(spec, commit, version=version, folder=folder)
     code, out = _ssh(
