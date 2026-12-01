@@ -7,6 +7,15 @@ A site (a laptop, a cluster) keeps one YAML outside every repository::
         id: <label>              kind: openai_compat | anthropic | claude_code | replay | fake
         model: <model id>        settings: {...}       (optional)
         context_tokens: <int>    concurrency: <int>    key_env: <ENV VAR NAME>  (optional)
+      <role>:
+        use: <register entry name or model_key>   id, context_tokens, concurrency, key_env and
+                                                  settings (transport keys only) are optional
+    reviewer: <name>   atlas: <path>   results: <path>
+    cluster: {host, folder, partition, memory, max_hours, llama_server, model_file, modules}
+
+A ``use:`` role takes kind, model and every non-transport setting from the register entry it
+names, so its ``model_key`` is the entry's by construction (and is checked). ``reviewer``,
+``atlas``, ``results`` and ``cluster`` are optional top-level sections.
 
 The file should never hold a secret. Keys arrive in the environment (a Nextflow secret becomes
 an environment variable), and ``key_env`` names the variable. The guards below refuse the common
@@ -28,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -46,6 +56,24 @@ FAMILIES: Final = ("fable", "opus", "sonnet", "haiku")
 _BACKEND_KEYS: Final = frozenset(
     {"id", "kind", "model", "settings", "context_tokens", "concurrency", "key_env"}
 )
+_USE_KEYS: Final = frozenset({"use", "id", "context_tokens", "concurrency", "key_env", "settings"})
+_TOP_KEYS: Final = frozenset({"roles", "reviewer", "atlas", "results", "cluster"})
+_CLUSTER_KEYS: Final = frozenset(
+    {
+        "host",
+        "folder",
+        "partition",
+        "memory",
+        "max_hours",
+        "llama_server",
+        "model_file",
+        "modules",
+    }
+)
+_CLUSTER_REQUIRED: Final = _CLUSTER_KEYS - {"modules"}
+_MEMORY: Final = re.compile(r"[1-9][0-9]*[KMGT]?")
+_CLUSTER_PATH: Final = re.compile(r"(/|~/|\$WORK/)[^\s,$]+")
+_MODULE: Final = re.compile(r"[A-Za-z0-9_./+-]+")
 _SECRET_NAME: Final = re.compile(
     r"key|token|secret|password|auth|bearer|pass|credential|cookie", re.I
 )
@@ -76,8 +104,34 @@ class BackendSpec:
 
 
 @dataclass(frozen=True)
+class ClusterSpec:
+    """Where ``chd-curator`` submits jobs. The paths stay strings: the cluster expands ``$WORK``."""
+
+    host: str
+    folder: str
+    partition: str
+    memory: str
+    max_hours: float
+    llama_server: str
+    model_file: str
+    modules: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Site:
     roles: Mapping[str, BackendSpec]
+    reviewer: str | None = None
+    atlas: Path | None = None
+    results: Path | None = None
+    cluster: ClusterSpec | None = None
+
+
+def default_site_path() -> Path | None:
+    """``$CHD_CURATOR_SITE`` when set (an empty value means no site), else the user's config."""
+    env = os.environ.get("CHD_CURATOR_SITE")
+    if env is not None:
+        return Path(env) if env else None
+    return Path("~/.config/chd-curator/site.yaml").expanduser()
 
 
 def canonical_json(obj: object) -> str:
@@ -124,6 +178,62 @@ def _int(value: object, where: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise SiteError(f"{where} must be an integer of at least 1")
     return value
+
+
+def _use_backend(role: str, raw: Mapping[str, Any], register: list[Any]) -> BackendSpec:
+    from chd_curator.register import RegisterError, find_entry
+
+    where = f"roles.{role}"
+    unknown = sorted(set(map(str, raw)) - _USE_KEYS)
+    if unknown:
+        raise SiteError(
+            f"{where}: a role with use: takes only {', '.join(sorted(_USE_KEYS))}; "
+            f"unknown or identity key(s) {', '.join(unknown)} are refused"
+        )
+    _scan_for_secrets(raw, where)
+    ref = raw["use"]
+    if not isinstance(ref, str) or not ref.strip():
+        raise SiteError(f"{where}.use must be a register entry name or model_key")
+    try:
+        entry = find_entry(role, ref, register)
+    except RegisterError as exc:
+        raise SiteError(f"{where}.use: {exc}") from None
+    base = entry.backend
+    for need in ("kind", "model"):
+        if not isinstance(base.get(need), str):
+            raise SiteError(f"{where}.use: register entry {entry.name!r} records no {need}")
+    own = raw.get("settings") or {}
+    if not isinstance(own, Mapping):
+        raise SiteError(f"{where}.settings must be a mapping")
+    stray = sorted(str(k) for k in own if k not in TRANSPORT_KEYS)
+    if stray:
+        raise SiteError(
+            f"{where}.settings: with use:, only transport settings "
+            f"({', '.join(sorted(TRANSPORT_KEYS))}) may be given, not {', '.join(stray)}"
+        )
+    merged: dict[str, Any] = {
+        "id": raw.get("id", entry.name),
+        "kind": base["kind"],
+        "model": base["model"],
+        "settings": {**(base.get("settings") or {}), **own},
+    }
+    for count in ("context_tokens", "concurrency"):
+        value = raw.get(count, base.get(count))
+        if value is None:
+            raise SiteError(
+                f"{where}: {count} is required (neither the site nor register entry "
+                f"{entry.name!r} gives it)"
+            )
+        merged[count] = value
+    if "key_env" in raw:
+        merged["key_env"] = raw["key_env"]
+    spec = _backend(role, merged)
+    if model_key(spec) != entry.model_key:
+        raise SiteError(
+            f"{where}: use {entry.name!r} resolves to {model_key(spec)}, not the register's "
+            f"{entry.model_key}"
+        )
+    return spec
 
 
 def _backend(role: str, raw: object) -> BackendSpec:
@@ -175,21 +285,103 @@ def same_model(a: str, b: str) -> bool:
     return fa is not None and fa == _family(b)
 
 
+def _text(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise SiteError(f"{where} must be a non-empty string without surrounding space")
+    _scan_for_secrets(value, where)
+    return value
+
+
+def _reviewer(value: object) -> str:
+    return _text(value, "reviewer")
+
+
+def _local_path(value: object, where: str) -> Path:
+    text = _text(value, where)
+    if not (text.startswith("/") or text.startswith("~/")):
+        raise SiteError(f"{where} must be an absolute path or start with ~/")
+    return Path(text).expanduser()
+
+
+def _cluster_path(value: object, where: str) -> str:
+    text = _text(value, where)
+    if not _CLUSTER_PATH.fullmatch(text):
+        raise SiteError(
+            f"{where} must start with /, ~/ or $WORK/ and hold no space, comma or other $: {text!r}"
+        )
+    return text
+
+
+def _cluster(raw: object) -> ClusterSpec:
+    if not isinstance(raw, Mapping):
+        raise SiteError("cluster must be a mapping")
+    unknown = sorted(set(map(str, raw)) - _CLUSTER_KEYS)
+    if unknown:
+        raise SiteError(f"cluster: unknown key(s) {', '.join(unknown)}")
+    for need in sorted(_CLUSTER_REQUIRED):
+        if need not in raw:
+            raise SiteError(f"cluster.{need} is required")
+    host = _text(raw["host"], "cluster.host")
+    if any(c.isspace() for c in host):
+        raise SiteError("cluster.host must not hold whitespace")
+    memory = _text(raw["memory"], "cluster.memory")
+    if not _MEMORY.fullmatch(memory):
+        raise SiteError(
+            f"cluster.memory must look like 200G (digits, then K, M, G or T): {memory!r}"
+        )
+    hours = raw["max_hours"]
+    if isinstance(hours, bool) or not isinstance(hours, int | float) or not 0 < hours < 1e6:
+        raise SiteError("cluster.max_hours must be a number greater than 0")
+    modules = raw.get("modules") or []
+    if not isinstance(modules, list):
+        raise SiteError("cluster.modules must be a list of module names")
+    names = tuple(_text(m, f"cluster.modules[{i}]") for i, m in enumerate(modules))
+    for m in names:
+        if not _MODULE.fullmatch(m):
+            raise SiteError(f"cluster.modules: {m!r} is not a module name (no space or comma)")
+    return ClusterSpec(
+        host=host,
+        folder=_cluster_path(raw["folder"], "cluster.folder"),
+        partition=_text(raw["partition"], "cluster.partition"),
+        memory=memory,
+        max_hours=float(hours),
+        llama_server=_cluster_path(raw["llama_server"], "cluster.llama_server"),
+        model_file=_cluster_path(raw["model_file"], "cluster.model_file"),
+        modules=names,
+    )
+
+
 def load_site(path: Path) -> Site:
     try:
         data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
     except (OSError, YAMLError, UnicodeDecodeError) as exc:
         raise SiteError(f"cannot read site config {path}: {exc}") from None
-    if not isinstance(data, Mapping) or set(data) != {"roles"}:
-        raise SiteError("a site config is a mapping with one key, roles")
+    if not isinstance(data, Mapping) or "roles" not in data:
+        raise SiteError("a site config is a mapping with a roles key")
+    extra = sorted(set(map(str, data)) - _TOP_KEYS)
+    if extra:
+        raise SiteError(
+            f"unknown top-level key(s) {', '.join(extra)} (one of {', '.join(sorted(_TOP_KEYS))})"
+        )
     roles = data["roles"]
     if not isinstance(roles, Mapping) or not roles:
         raise SiteError("roles must map role names to backends")
     out: dict[str, BackendSpec] = {}
+    register: list[Any] | None = None
     for name, raw in roles.items():
         if name not in ROLES:
             raise SiteError(f"roles.{name}: not a role (one of {', '.join(ROLES)})")
-        out[name] = _backend(name, raw)
+        if isinstance(raw, Mapping) and "use" in raw:
+            if register is None:
+                from chd_curator.register import RegisterError, load_register
+
+                try:
+                    register = load_register()
+                except RegisterError as exc:
+                    raise SiteError(f"roles.{name}.use: {exc}") from None
+            out[name] = _use_backend(name, raw, register)
+        else:
+            out[name] = _backend(name, raw)
     if (
         "extract" in out
         and "blind-read" in out
@@ -199,4 +391,10 @@ def load_site(path: Path) -> Site:
             "extract and blind-read must be different models: "
             f"{out['extract'].model!r} and {out['blind-read'].model!r} are the same model"
         )
-    return Site(roles=out)
+    return Site(
+        roles=out,
+        reviewer=_reviewer(data.get("reviewer")) if "reviewer" in data else None,
+        atlas=_local_path(data["atlas"], "atlas") if "atlas" in data else None,
+        results=_local_path(data["results"], "results") if "results" in data else None,
+        cluster=_cluster(data["cluster"]) if "cluster" in data else None,
+    )
