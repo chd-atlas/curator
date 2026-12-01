@@ -2346,7 +2346,7 @@ def site_init(
     target = out if out is not None else default_site_path()
     if target is None:
         raise _fail("CHD_CURATOR_SITE is empty: give --out", 2)
-    if target.exists():
+    if os.path.lexists(target):  # a dangling symlink is a name taken too
         raise _fail(f"{target} exists; choose another --out (nothing was written)", 2)
     cluster_given = {
         "--cluster-host": cluster_host,
@@ -2363,7 +2363,12 @@ def site_init(
         )
         if given:
             raise _fail(f"--no-cluster cannot be combined with {', '.join(given)}", 2)
-    register = register_mod.load_register()
+    try:
+        register = register_mod.load_register()
+    except register_mod.RegisterError as exc:
+        raise _fail(
+            f"curator's register does not load, so no role can be chosen: {exc}", 2
+        ) from None
     chosen: dict[str, str] = {}
     for item in role:
         name, sep, entry_name = item.partition("=")
@@ -2426,15 +2431,15 @@ def site_init(
             handle.write(text)
         tmp.chmod(0o600)
         load_site(tmp)
-        if target.exists():
-            raise SiteError(f"{target} appeared meanwhile; nothing was overwritten")
-        os.replace(tmp, target)
+        os.link(tmp, target)  # refuses any existing name, a dangling symlink too, atomically
+    except FileExistsError:
+        raise _fail(f"{target} appeared meanwhile; nothing was overwritten", 2) from None
     except SiteError as exc:
-        tmp.unlink(missing_ok=True)
         raise _fail(str(exc), 2) from None
-    except BaseException:
+    except OSError as exc:
+        raise _fail(f"cannot write {target}: {exc.strerror or exc}", 1) from None
+    finally:
         tmp.unlink(missing_ok=True)
-        raise
     typer.echo(f"wrote {target}")
 
 

@@ -6,11 +6,14 @@ import stat
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
+from chd_curator import cli
+from chd_curator import register as register_mod
 from chd_curator.cli import app
-from chd_curator.register import load_register
-from chd_curator.site import load_site, model_key
+from chd_curator.register import RegisterError, load_register
+from chd_curator.site import Site, load_site, model_key
 
 runner = CliRunner()
 
@@ -139,3 +142,58 @@ def test_site_init_prompts_on_a_terminal(tmp_path: Path, monkeypatch: pytest.Mon
     assert result.exit_code == 0, result.output
     assert "(reference)" in result.output
     assert load_site(out).reviewer == "Dr Who"
+
+
+def test_a_target_that_is_or_becomes_a_symlink_is_never_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, elsewhere = tmp_path / "site.yaml", tmp_path / "elsewhere.yaml"
+    out.symlink_to(elsewhere)  # dangling: exists() is False, but the name is taken
+    result = runner.invoke(app, [*BASE, "--no-cluster", f"--out={out}"])
+    assert result.exit_code == 2 and "--out" in result.output
+    assert out.is_symlink() and not elsewhere.exists()
+    out.unlink()
+    real = cli.load_site
+
+    def load_then_race(path: Path) -> Site:
+        site = real(path)
+        out.symlink_to(elsewhere)  # appears between the first check and the write
+        return site
+
+    monkeypatch.setattr(cli, "load_site", load_then_race)
+    result = runner.invoke(app, [*BASE, "--no-cluster", f"--out={out}"])
+    assert result.exit_code == 2 and "nothing was overwritten" in result.output
+    assert out.is_symlink() and not elsewhere.exists()
+    assert [p.name for p in tmp_path.iterdir()] == ["site.yaml"]  # no temporary file left
+
+
+def test_values_a_yaml_1_1_reader_would_not_read_as_strings_are_quoted(tmp_path: Path) -> None:
+    # The pipeline reads the site with snakeyaml (YAML 1.1): unquoted, yes/on/off are booleans.
+    out = tmp_path / "site.yaml"
+    args = [a for a in BASE if not a.startswith("--reviewer")] + ["--reviewer=yes"]
+    cluster = [a for a in CLUSTER_ARGS if not a.startswith(("--cluster-host", "--partition"))]
+    result = runner.invoke(
+        app, [*args, *cluster, "--cluster-host=on", "--partition=off", f"--out={out}"]
+    )
+    assert result.exit_code == 0, result.output
+    old = YAML(typ="safe").load("%YAML 1.1\n---\n" + out.read_text())
+    assert (old["reviewer"], old["cluster"]["host"], old["cluster"]["partition"]) == (
+        "yes", "on", "off",
+    )  # fmt: skip
+    assert old["cluster"]["max_hours"] == 4.0 and old["roles"]["judge"] == {
+        "use": "claude-opus-5-5"
+    }
+    assert load_site(out).reviewer == "yes"
+
+
+def test_an_unreadable_register_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(path: Path | None = None) -> list[object]:
+        raise RegisterError("cannot read register: broken")
+
+    monkeypatch.setattr(register_mod, "load_register", broken)
+    out = tmp_path / "site.yaml"
+    result = runner.invoke(app, [*BASE, "--no-cluster", f"--out={out}"])
+    assert result.exit_code == 2 and "cannot read register: broken" in result.output
+    assert list(tmp_path.iterdir()) == []

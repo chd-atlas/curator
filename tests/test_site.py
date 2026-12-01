@@ -376,6 +376,7 @@ def test_top_level_sections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         ({"cluster": {**CLUSTER, "modules": ["gcc 12"]}}, "modules"),
         ({"cluster": {**CLUSTER, "modules": ["-x"]}}, "modules"),
         ({"cluster": {k: v for k, v in CLUSTER.items() if k != "partition"}}, "partition"),
+        ({"cluster": {**CLUSTER, "partition": "cpu p"}}, "partition"),  # B4: --partition=
         # ssh would read a host starting with '-' as an option: ProxyCommand runs HERE
         ({"cluster": {**CLUSTER, "host": "-oProxyCommand=touch${IFS}x"}}, "cluster.host"),
         ({"cluster": {**CLUSTER, "host": "login example.invalid"}}, "cluster.host"),

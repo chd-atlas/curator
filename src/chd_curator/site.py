@@ -315,6 +315,13 @@ def _cluster_path(value: object, where: str) -> str:
     return text
 
 
+def _partition(value: object) -> str:
+    text = _text(value, "cluster.partition")
+    if any(c.isspace() for c in text):  # a job script passes it as --partition=<value>
+        raise SiteError(f"cluster.partition must not hold whitespace: {text!r}")
+    return text
+
+
 def _cluster(raw: object) -> ClusterSpec:
     if not isinstance(raw, Mapping):
         raise SiteError("cluster must be a mapping")
@@ -350,7 +357,7 @@ def _cluster(raw: object) -> ClusterSpec:
     return ClusterSpec(
         host=host,
         folder=_cluster_path(raw["folder"], "cluster.folder"),
-        partition=_text(raw["partition"], "cluster.partition"),
+        partition=_partition(raw["partition"]),
         memory=memory,
         max_hours=float(hours),
         llama_server=_cluster_path(raw["llama_server"], "cluster.llama_server"),

@@ -1,7 +1,9 @@
 """Write a site file from a few answers.
 
 ``site_text`` turns answers into the YAML text of a site file: every role as ``use: <entry
-name>``, in the order reviewer, atlas, results, roles, cluster. It checks nothing itself; the
+name>``, in the order reviewer, atlas, results, roles, cluster. Every string value is
+double-quoted, so a YAML 1.1 reader (the pipeline's snakeyaml) reads ``yes``, ``on``, ``off`` or
+``1:30`` as the strings they are, not as booleans or a number. It checks nothing itself; the
 command loads the text with :func:`chd_curator.site.load_site` before it keeps the file, so what
 is written is what the loader accepts and never looser.
 """
@@ -12,18 +14,9 @@ import io
 from dataclasses import dataclass, field
 
 from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from chd_curator.register import Entry
-
-CLUSTER_OPTIONS = (
-    "cluster-host",
-    "cluster-folder",
-    "partition",
-    "memory",
-    "max-hours",
-    "llama-server",
-    "model-file",
-)
 
 
 @dataclass(frozen=True)
@@ -52,6 +45,17 @@ def choice_label(entry: Entry) -> str:
     return f"{entry.name} ({'shadow only' if entry.verdict == 'fail' else entry.verdict})"
 
 
+def _quoted(value: object) -> object:
+    """``value`` with every string in it double-quoted (mapping keys stay plain)."""
+    if isinstance(value, str):
+        return DoubleQuotedScalarString(value)
+    if isinstance(value, dict):
+        return {k: _quoted(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_quoted(v) for v in value]
+    return value
+
+
 def site_text(answers: SiteAnswers) -> str:
     doc: dict[str, object] = {
         "reviewer": answers.reviewer,
@@ -76,5 +80,5 @@ def site_text(answers: SiteAnswers) -> str:
     yaml = YAML()
     yaml.default_flow_style = False
     out = io.StringIO()
-    yaml.dump(doc, out)
+    yaml.dump(_quoted(doc), out)
     return out.getvalue()
