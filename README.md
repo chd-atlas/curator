@@ -20,7 +20,7 @@ NCBI expects anyone who reproduces or redistributes it to follow the copyright h
 ## Install
 
 ```bash
-uv tool install git+https://github.com/chd-atlas/curator@v0.1.2
+uv tool install git+https://github.com/chd-atlas/curator@v0.1.3
 ```
 
 Then, in Claude Code:
