@@ -155,6 +155,7 @@ def proposed_entry(
     ).hexdigest()
     return {
         "role": SCREEN_ROLE,
+        "name": spec.model,  # a curator may shorten it; it must be unique within the role
         "model_key": model_key(spec),
         "verdict": "pass" if score.verdict == "PASS" else "fail",
         "gold": symbol,

@@ -322,6 +322,7 @@ def test_the_cli_prints_a_register_entry_the_loader_accepts_and_writes_nothing(
     assert (entry["role"], entry["verdict"], entry["gold"]) == ("triage-screen", "pass", "ABC1")
     assert entry["scores"]["missed"] == 0 and entry["scores"]["with_findings"] == 1
     assert entry["model_key"] == KEY and entry["rules_digest"] == RULES
+    assert entry["name"] == "m1"
     assert entry["backend"] == {"kind": "fake", "model": "m1", "settings": {"temperature": 0}}
     path = tmp_path / "register.yaml"
     path.write_text(result.output[result.output.index("entries:") :], encoding="utf-8")
