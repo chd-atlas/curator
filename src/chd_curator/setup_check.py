@@ -98,7 +98,8 @@ def install_command(
 
 
 def parse_time_limit(text: str) -> float | None:
-    """Hours in a Slurm limit (``D-HH:MM:SS``, ``HH:MM:SS``, ``MM:SS``, ``infinite``), else None."""
+    """Hours in a Slurm limit (``D-HH:MM:SS``, ``HH:MM:SS``, ``MM:SS``, ``infinite`` or
+    ``unlimited``), else None."""
     t = text.strip()
     if t.lower() in ("infinite", "unlimited"):
         return float("inf")
@@ -214,9 +215,8 @@ def _site_checks(site: Site, shadow_roles: Sequence[str]) -> list[Finding]:
         )
         for role in missing:
             notes.append(f"{role} is not defined")
-            fixes.append(
-                f"add roles.{role} to the site file (chd-curator site-init lists the choices)"
-            )
+            names = ", ".join(e.name for e in register if e.role == role) or "none registered"
+            fixes.append(f"add roles.{role} to the site file (use: one of {names})")
         out.append(_problem("roles", "; ".join([*parts, *notes]), "; ".join(fixes)))
     else:
         out.append(Finding("roles", True, "; ".join(parts)))
@@ -404,13 +404,9 @@ def _check_curator(spec: ClusterSpec, folder: str) -> Finding:
     )
     if code in _SSH_FAILED:
         return _ssh_problem("cluster-curator", spec.host, out)  # no install for a dropped line
+    where = f"on {spec.host}: {command}"  # the fix line says where; --fix runs `command`
     if code != 0:
-        return _problem(
-            "cluster-curator",
-            f"no working chd-curator in {venv}",
-            command,
-            command,
-        )
+        return _problem("cluster-curator", f"no working chd-curator in {venv}", where, command)
     seen = out.split()
     remote_version = seen[0] if seen else ""
     remote_commit = seen[1] if len(seen) > 1 else None
@@ -419,7 +415,7 @@ def _check_curator(spec: ClusterSpec, folder: str) -> Finding:
             "cluster-curator",
             f"{venv} holds {remote_version or '?'} ({remote_commit or 'no commit'}); "
             f"this curator is {version} ({commit or 'no commit'})",
-            command,
+            where,
             command,
         )
     how = f"commit {commit[:12]}" if commit else "version only (this install records no commit)"
@@ -516,7 +512,12 @@ def _check_partition(spec: ClusterSpec) -> Finding:
         )
     known = [(h, ln) for ln in lines if (h := parse_time_limit(ln)) is not None]
     if not known:
-        return _problem("partition", f"unreadable time limit {lines[0]!r}", "ask the cluster")
+        return _problem(
+            "partition",
+            f"unreadable time limit {lines[0]!r}",
+            f"read sinfo -h -p {spec.partition} -o %l on {spec.host} and set max_hours at or "
+            "below the limit it shows",
+        )
     limit, shown = min(known)  # several lines (one per node set): the lowest limit binds
     if spec.max_hours > limit:
         return _problem(
@@ -581,7 +582,13 @@ def run_checks(
     try:
         site = load_site(site_path)
     except SiteError as exc:
-        return [_problem("site", str(exc), f"correct {site_path}, or write one with site-init")]
+        return [
+            _problem(
+                "site",
+                str(exc),
+                f"correct {site_path}, or move it aside and write a new one with site-init",
+            )
+        ]
     found = _site_checks(site, shadow_roles)
     found += [_check_claude(site), _check_atlas(site), _check_results(site)]
     if site.cluster is not None:

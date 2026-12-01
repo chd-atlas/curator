@@ -223,7 +223,8 @@ def test_cluster_curator_mismatch_prints_the_install_command(
     line = _lines(out)["cluster-curator"]
     assert line.startswith("FAIL")
     fix = out.split("cluster-curator:")[1].split("     fix: ")[1].splitlines()[0]
-    assert "uv venv" in fix and f"@{commit}" in fix and "curator-0123456789ab" in fix
+    assert fix.startswith("on login.example.invalid: uv venv --clear ")
+    assert f"@{commit}" in fix and "curator-0123456789ab" in fix
 
 
 def test_with_no_commit_the_versions_are_compared_and_it_says_so(env: Path) -> None:
@@ -348,6 +349,7 @@ def test_fix_runs_only_after_yes(
     assert not (tmp_path / "uv.log").exists()
     code, out = _check(env, "--fix", input="y\n")
     assert code == 0, out
+    assert "Remote command: uv venv --clear " in out  # the bare command, not the fix line
     calls = (tmp_path / "uv.log").read_text().splitlines()
     assert len(calls) == 2 and calls[0].startswith("venv")
     assert out.count("cluster-curator:") == 2  # the failing line, then the re-check
@@ -397,7 +399,7 @@ def test_a_role_the_site_does_not_define_fails_the_roles_line(env: Path) -> None
     assert code == 2
     assert _lines(out)["roles"].startswith("FAIL")
     assert "judge" in out.split("roles:")[1].split("claude:")[0]
-    assert "fix: add roles.judge to the site file (chd-curator site-init lists the choices)" in out
+    assert "fix: add roles.judge to the site file (use: one of claude-opus-5-5)" in out
 
 
 def _every_failure_has_a_fix(out: str) -> None:

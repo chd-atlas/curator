@@ -1,8 +1,11 @@
-# Which model may fill which role (chd-curator check-site reads this).
+# Which model may fill which role (chd-curator reads this: the site loader for `use:` roles,
+# check-site, ask, package, report, site-init and check-setup).
 # verdict: pass | fail | reference. A reference produced the gold; its baselines are measured when a
 # candidate arrives, so gold, gold_digest and rules_digest may be empty there and nowhere else.
-# name is the short handle a site's `use:` takes, unique within a role. backend's context_tokens and
-# concurrency are defaults a `use:` role inherits; they stay out of settings, so out of model_key.
+# name is the short handle a site's `use:` takes, unique within a role and holding no ':' or '@'.
+# backend's context_tokens and concurrency are defaults a `use:` role inherits; they stay out of
+# settings, so out of model_key. The claude_code values are the former README example's, not
+# measured; the screens' 8192/4 are the entries' own context_per_slot/slots.
 # model_key is recomputed from backend by the loader (see register.py); change one, change both.
 entries:
   - role: triage-check

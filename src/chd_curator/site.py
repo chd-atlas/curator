@@ -107,7 +107,8 @@ class BackendSpec:
 
 @dataclass(frozen=True)
 class ClusterSpec:
-    """Where ``chd-curator`` submits jobs. The paths stay strings: the cluster expands ``$WORK``."""
+    """Where the screen's job runs (the pipeline submits it). The paths stay strings; ``$WORK``
+    and ``~/`` are resolved against the cluster account's values."""
 
     host: str
     folder: str
@@ -335,12 +336,13 @@ def _cluster(raw: object) -> ClusterSpec:
     if not _HOST.fullmatch(host):  # ssh would read a leading '-' as an option
         raise SiteError(
             "cluster.host must be a host name or ssh alias: letters, digits, '.', '_', '@' and "
-            f"'-', not starting with '-': {host!r}"
+            f"'-', starting with a letter or digit: {host!r}"
         )
     memory = _text(raw["memory"], "cluster.memory")
     if not _MEMORY.fullmatch(memory):
         raise SiteError(
-            f"cluster.memory must look like 200G (digits, then K, M, G or T): {memory!r}"
+            f"cluster.memory must look like 200G (digits, optionally followed by K, M, G or T): "
+            f"{memory!r}"
         )
     hours = raw["max_hours"]
     if isinstance(hours, bool) or not isinstance(hours, int | float) or not 0 < hours < 1e6:
