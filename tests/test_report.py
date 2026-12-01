@@ -323,6 +323,7 @@ def _spec(model: str) -> BackendSpec:
 def _entry(role: str, model: str, rules: str) -> Entry:
     return Entry(
         role=role,
+        name=model,
         model_key=model_key(_spec(model)),
         verdict="pass",
         gold="g",

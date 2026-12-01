@@ -752,3 +752,29 @@ def test_a_shebang_interpreter_is_taken_only_when_it_is_named_python(
 
     assert "cannot import chd_curator" not in done.stderr
     assert env_marker.is_file()  # the python beside the launcher, not ipython
+
+
+def test_one_role_site_is_the_resolved_backend(tmp_path: Path) -> None:
+    site = tmp_path / "use.yaml"
+    site.write_text("roles:\n  triage-screen:\n    use: deepseek-v4-flash-cpu-think\n")
+    text = local_site_text(site, "triage-screen", "http://127.0.0.1:9/v1")
+    assert "use" not in YAML(typ="safe").load(text)["roles"]["triage-screen"]
+    out = tmp_path / "gen.yaml"
+    out.write_text(text)
+    spec = load_site(out).roles["triage-screen"]
+    assert model_key(spec) == "openai_compat:DeepSeek-V4-Flash-0731-MXFP4@cdb887cf78a0"
+    assert spec.settings["base_url"] == "http://127.0.0.1:9/v1"
+    assert (spec.context_tokens, spec.concurrency) == (8192, 4)
+
+
+def test_cores_prints_the_entrys_cores(tmp_path: Path) -> None:
+    from chd_curator.jobs import main
+
+    site = tmp_path / "use.yaml"
+    site.write_text("roles:\n  triage-screen:\n    use: deepseek-v4-flash-cpu-think\n")
+    done = subprocess.run(
+        [sys.executable, "-m", "chd_curator.jobs", "cores", str(site), "triage-screen"],
+        capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert done.returncode == 0 and done.stdout == "64\n"
+    assert main(["cores", str(_site(tmp_path)), "triage-screen"]) == 2  # no settings.cores

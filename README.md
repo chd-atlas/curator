@@ -683,10 +683,72 @@ site by a backend that a site YAML names. Keep it outside every repository, neve
 put no key in it: a key arrives in the environment and the config names the variable in its
 key_env field. The loader refuses the common shapes of a pasted secret (an unknown key, any value
 under a key named like a secret at any depth, a value starting `sk-` or `Bearer `, a URL with
-`user:pw@` in it). It cannot prove a file holds no secret, which is why the file stays outside every
-repository.
+`user:pw@` in it), in every section. It cannot prove a file holds no secret, which is why the file
+stays outside every repository.
+
+`site-init` and `check-setup` default to `~/.config/chd-curator/site.yaml` (`check-site`, `ask` and
+`qualify triage` still take `--site`); `CHD_CURATOR_SITE` replaces that default (set empty, it means
+no site, and `site-init` and `check-setup` then need `--out` or `--site`).
 
 ```yaml site-config
+# ~/.config/chd-curator/site.yaml  (mode 600)
+reviewer: E.A.M
+atlas: ~/path/to/chd-atlas
+results: ~/literature-runs
+roles:
+  triage-screen: {use: deepseek-v4-flash-cpu-think}
+  triage-check:  {use: claude-haiku-5-5}
+  extract:       {use: claude-sonnet-5-5}
+  blind-read:    {use: claude-opus-5-5}
+  judge:         {use: claude-opus-5-5}
+cluster:
+  host: cluster.example.invalid     # an ssh alias or host name
+  folder: $WORK/literature-runs
+  partition: cpu.p
+  memory: 200G
+  max_hours: 2
+  llama_server: $WORK/llama.cpp/build/bin/llama-server
+  model_file: $WORK/models/MODEL-MXFP4-00001-of-00002.gguf
+  modules: [toolchain/1.0]
+```
+
+The sections:
+
+- `roles` (required): one entry per role, see below.
+- `reviewer`: the name of the person who approves findings.
+- `atlas`: the atlas checkout. `results`: where run results go; `check-setup` wants it outside the atlas.
+- `cluster`: where the screen's model runs. `host`, `folder`, `partition`, `memory`, `max_hours`,
+  `llama_server` and `model_file` are required; `modules` is optional. `host` is an ssh alias or host
+  name (letters, digits, `.`, `_`, `@` and `-`, starting with a letter or digit); `partition` holds no
+  whitespace, and no module name starts with `-`. `memory` is a number with an optional K, M, G or
+  T. The three paths may start with `$WORK/` or `~/` (resolved with the cluster account's values, so
+  one file serves every account) or be absolute, and after that hold only letters, digits and
+  `/ . _ - + @ ~ %`, because they reach a shell on the cluster. `model_file` is the screen's first
+  weight file: the register records each file with its prefix elided (`…-MXFP4-00001-of-00002.gguf`),
+  so `MODEL` in the example stands for the start of the real file name. The CPU count is not set
+  here: the screen's register entry fixes it, because it is part of the model's identity.
+
+`reviewer`, `atlas`, `results` and `cluster` are optional to the loader; the checks below ask for the
+ones a run needs.
+
+### Roles from the register: `use:`
+
+A role written `{use: NAME}` names a register entry (`src/chd_curator/workflow/qualification.yaml`) by
+its `name`, or by its full model key. Kind, model and every setting that identifies the model come
+from that entry, so the role's model key is the entry's by construction, and the loader checks it.
+The role may add only `id`, context_tokens, `concurrency`, key_env and, under `settings`, the
+transport keys (base_url, timeout_seconds, `dir`); context_tokens and `concurrency` default to
+the entry's. Anything else beside `use:`, a name no entry has, and an entry of another role are
+refused, the last two with the entries that role has. A role needs an entry whose verdict is `pass` or
+`reference`; only `triage-screen` may use a `fail` entry, and only shadowed (the `use:` example's screen is
+one, so `check-site` needs `--shadow-role triage-screen` for it, which `check-setup` assumes).
+
+### Roles for a model the register does not list
+
+A full role names the backend itself. Use it for a model with no register entry; such a model is
+unqualified until the register records it.
+
+```yaml site-config-full
 roles:
   triage-screen:
     id: screen-local
@@ -727,8 +789,8 @@ or `reference` for that role; `fail` and absent are refused. The key is the kind
 hash of every setting that is not transport (base_url, timeout_seconds, dir), so a changed
 setting is a different, unqualified model. The settings are the recorded identity of the
 configuration, not what the backend sends: the HTTP backends always send temperature 0 (and
-the openai_compat backend seed 0), and a local server's flags, server_args, are what `serve-and-ask.sh` runs. A role the local server runs (`serve-and-ask.sh`) also needs settings.server_args; the example's screen, which points at a remote base_url, has none. `extract` and `blind-read` must be different models.
-replay (recorded files) and fake (answers scripted in the site config's settings.answers) backends need no entry. The example's screen model is a placeholder that is not in the register, so its triage-screen role runs shadowed (`--shadow-role triage-screen`) until a model qualifies. An `anthropic` backend needs its own register entry before `ask` accepts it; today's reference entries are all claude_code.
+the openai_compat backend seed 0), and a local server's flags, server_args, are what `serve-and-ask.sh` runs. A role the local server runs (`serve-and-ask.sh`) also needs settings.server_args; the full-role example's screen, which points at a remote base_url, has none. `extract` and `blind-read` must be different models.
+replay (recorded files) and fake (answers scripted in the site config's settings.answers) backends need no entry. The full-role example's screen model is a placeholder that is not in the register, so its triage-screen role runs shadowed (`--shadow-role triage-screen`) until a model qualifies. An `anthropic` backend needs its own register entry before `ask` accepts it; today's reference entries are all claude_code.
 
 ```bash
 chd-curator check-site --site /path/to/site.yaml [--shadow-role triage-screen]
@@ -736,6 +798,78 @@ chd-curator check-site --site /path/to/site.yaml [--shadow-role triage-screen]
 
 Exit 0 when every role is configured and allowed (or shadowed); exit 2, one line per role, when not.
 Only `triage-screen` may be shadowed: in shadow the check decides every hit.
+
+### Writing a site file: `site-init`
+
+```bash
+chd-curator site-init [--out PATH] [--reviewer NAME] [--atlas PATH] [--results PATH] \
+    [--role ROLE=ENTRY]... [--cluster-host H --cluster-folder P --partition NAME --memory 200G \
+     --max-hours N --llama-server PATH --model-file PATH [--module M]...] [--no-cluster]
+```
+
+It writes a site file in which every role is `use: ENTRY`, asking on a terminal for what an option
+does not give (and listing, for each role, that role's register entries with what their verdict
+allows). Without a terminal, every answer must be an option, else it exits 2 naming the option.
+`--no-cluster` writes no cluster section. Every string value is double-quoted, so a YAML 1.1 reader
+(the pipeline's) keeps `yes`, `on` or `off` a string. It loads the text with the same loader before
+keeping it, creates the file with mode 600 and never overwrites one: an existing target, a dangling
+symlink included, exits 2, and so does a target that appears while it writes.
+
+### Checking a setup: `check-setup`
+
+```bash
+chd-curator check-setup [--site PATH] [--fix]
+```
+
+It reads the site file (default as above) and prints one line per check; a failing line is followed
+by its fix:
+
+```text
+ok   name: detail
+FAIL name: detail
+     fix: what to do
+```
+
+It exits 0 when every line is `ok`, 2 otherwise, and never submits a job. The checks, in output order:
+
+1. `site`: the file loads and names a reviewer. A file that does not load is the only line.
+2. `roles`: each role resolves, is qualified (or is the shadowed `triage-screen`), and prints its
+   model key; a missing role is reported with the register entries it may use, and so is a register
+   that does not load.
+3. `claude`: `claude` answers a version query. Only a failure is a problem, and only when some role is
+   claude_code.
+4. `atlas`: the folder exists and `<atlas>/.venv/bin/chd-atlas` starts. How far `HEAD` is behind
+   `origin/dev` as last fetched is noted, never a failure, and so is an atlas that is not a git
+   checkout.
+5. `results`: the path is not a file, is outside the atlas checkout, and is writable (or can be
+   created under a writable parent).
+
+With a `cluster` section, over ssh (`BatchMode`, no password prompt):
+
+6. `ssh`: the host answers `true`. If not, the five checks below are reported as skipped failures.
+7. `cluster-paths`: reads `$WORK` and `$HOME` there and resolves `folder`, `llama_server` and
+   `model_file`; an unset `$WORK` that a path needs is a problem.
+8. `cluster-curator`: `<folder>/curator-<first 12 characters of the commit>` (or `curator-v<version>`
+   when this install records no commit) holds a `chd-curator` of the same version and, when this
+   install records one, the same commit as the curator running the check. Its fix names the host
+   and the command to run there.
+9. `llama-server`: `llama_server` is an executable file (a folder fails).
+10. `model-files`: `model_file` exists, and every weight file the screen's register entry lists is
+    beside it with the byte size the entry records. No checksum is computed; with no register entry
+    only existence is checked.
+11. `partition`: `sinfo` on the cluster knows the partition, and `max_hours` does not exceed the
+    lowest time limit it reports (where `EnforcePartLimits=NO`, such a request queues without ever
+    running; elsewhere sbatch refuses it). A `sinfo` that fails is reported with its own last line,
+    not as an unknown partition.
+
+A probe that ssh itself fails (exit 255, or no answer within 120 s) is reported as an ssh failure,
+never as a missing file or venv, and offers no install.
+
+`--fix` can repair one thing: when `cluster-curator` fails because the venv is missing, broken or of
+another version, it prints the exact remote command, which replaces that folder's venv
+(`uv venv --clear`) and installs curator into it with `uv`, and runs it only after you answer yes;
+no answer, or stdin at its end, is a no. It waits up to 1800 s for the install. It never submits a
+job and runs nothing else remotely except the read-only re-check of that line.
 
 ### Asking a role's model
 

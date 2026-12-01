@@ -147,15 +147,24 @@ def proposed_entry(
     """The register entry for a PASS or FAIL score (INCOMPLETE proposes none). The gold digest
     is the sha256 of the gold's canonical JSON, so a changed gold is a different gold. ``backend``
     and ``model_key`` come from the site's `triage-screen` spec the way the register loader
-    computes them (transport settings, which name a host, are left out of ``backend``)."""
+    computes them (transport settings, which name a host, are left out of ``backend``), and
+    ``backend`` carries the spec's context_tokens and concurrency as the entry's defaults.
+
+    ``name`` is the model, plus ``-`` and the key's 12 hex digits when settings give the key
+    one, so one model under two settings (a think/no-think pair) gets two names; ``:`` and
+    ``@`` become ``-``, because the loader refuses a name that could read as a key."""
     if score.verdict == "INCOMPLETE":
         raise QualifyError("an incomplete run has no entry to propose")
     digest = hashlib.sha256(
         json.dumps(gold, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()
+    key = model_key(spec)
+    suffix = key.removeprefix(f"{spec.kind}:{spec.model}").removeprefix("@")
+    name = spec.model.replace(":", "-").replace("@", "-") + (f"-{suffix}" if suffix else "")
     return {
         "role": SCREEN_ROLE,
-        "model_key": model_key(spec),
+        "name": name,  # a curator may shorten it; it must be unique within the role
+        "model_key": key,
         "verdict": "pass" if score.verdict == "PASS" else "fail",
         "gold": symbol,
         "gold_digest": f"sha256:{digest}",
@@ -179,5 +188,7 @@ def proposed_entry(
             "kind": spec.kind,
             "model": spec.model,
             "settings": {k: v for k, v in spec.settings.items() if k not in TRANSPORT_KEYS},
+            "context_tokens": spec.context_tokens,
+            "concurrency": spec.concurrency,
         },
     }

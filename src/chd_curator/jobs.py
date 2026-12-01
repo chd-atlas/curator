@@ -36,20 +36,27 @@ def job_script_path(name: str) -> Path:
 
 
 def local_site_text(site: Path, role: str, base_url: str) -> str:
-    """A one-role site YAML: the given site's entry for ``role``, only ``settings.base_url`` new.
+    """A one-role site YAML: the site's resolved backend for ``role``, with a new ``base_url``.
 
     The site is loaded through ``load_site`` first, so the secret guards run and a role the site
-    does not define is refused. Every other field is copied unchanged, which keeps ``model_key``
-    (a transport setting does not enter it) equal to the original site's.
+    does not define is refused. The resolved backend is written (a ``use:`` role becomes its full
+    form, never a ``use``), which keeps ``model_key`` (a transport setting does not enter it)
+    equal to the original site's.
     """
     loaded = load_site(site)
     if role not in loaded.roles:
         raise SiteError(f"{site} has no role {role!r}")
-    raw = YAML(typ="safe").load(site.read_text(encoding="utf-8"))["roles"][role]
-    entry: dict[str, Any] = dict(raw)
-    settings = dict(entry.get("settings") or {})
-    settings["base_url"] = base_url
-    entry["settings"] = settings
+    spec = loaded.roles[role]
+    entry: dict[str, Any] = {
+        "id": spec.id,
+        "kind": spec.kind,
+        "model": spec.model,
+        "settings": {**spec.settings, "base_url": base_url},
+        "context_tokens": spec.context_tokens,
+        "concurrency": spec.concurrency,
+    }
+    if spec.key_env is not None:
+        entry["key_env"] = spec.key_env
     out = io.StringIO()
     YAML(typ="safe").dump({"roles": {role: entry}}, out)
     return out.getvalue()
@@ -76,6 +83,17 @@ def server_args_of(site: Path, role: str) -> str:
         f"roles.{role}.settings.server_args must be the llama-server flags, a string or a list "
         "of single words"
     )
+
+
+def cores_of(site: Path, role: str) -> int:
+    """The role's ``settings.cores`` (an integer of at least 1); ``SiteError`` when absent."""
+    loaded = load_site(site)
+    if role not in loaded.roles:
+        raise SiteError(f"{site} has no role {role!r}")
+    cores = loaded.roles[role].settings.get("cores")
+    if isinstance(cores, bool) or not isinstance(cores, int) or cores < 1:
+        raise SiteError(f"roles.{role}.settings.cores must be an integer of at least 1")
+    return cores
 
 
 def local_usage_json(cpus: int, seconds: float, job_id: str | None) -> str:
@@ -113,6 +131,12 @@ def main(argv: list[str]) -> int:
             except SiteError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
+        case ["cores", site, role]:
+            try:
+                print(cores_of(Path(site), role))
+            except SiteError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
         case ["local-usage", out, cpus, seconds, job_id]:
             text = local_usage_json(int(cpus), float(seconds), job_id)
             write_bytes_atomically(Path(out), text.encode("utf-8"))
@@ -127,7 +151,7 @@ def main(argv: list[str]) -> int:
         case _:
             print(
                 "usage: jobs.py port | health URL | site SITE ROLE BASE_URL OUT | "
-                "server-args SITE ROLE | local-usage OUT CPUS SECONDS JOB_ID",
+                "server-args SITE ROLE | cores SITE ROLE | local-usage OUT CPUS SECONDS JOB_ID",
                 file=sys.stderr,
             )
             return 2

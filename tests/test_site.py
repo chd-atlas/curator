@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from chd_curator.cli import app
-from chd_curator.site import TRANSPORT_KEYS, BackendSpec, SiteError, load_site, model_key
+from chd_curator.register import load_register
+from chd_curator.site import (
+    TRANSPORT_KEYS,
+    BackendSpec,
+    SiteError,
+    _use_backend,
+    load_site,
+    model_key,
+)
 
 runner = CliRunner()
 
@@ -216,3 +225,212 @@ def test_check_site_exit_codes(tmp_path: Path) -> None:
     # A site that does not load names why.
     broken = _check(tmp_path, {"extract": {**everything["extract"], "api_key": "x"}})
     assert broken.exit_code == 2 and "api_key" in broken.output
+
+
+# --- the minimal setup: `use:` roles and the new top-level sections -----------------------
+
+SCREEN_KEY = "openai_compat:DeepSeek-V4-Flash-0731-MXFP4@cdb887cf78a0"
+SCREEN = "deepseek-v4-flash-cpu-think"
+
+
+def test_a_use_role_has_the_entrys_model_key(tmp_path: Path) -> None:
+    site = load_site(
+        _write(tmp_path, {"triage-screen": {"use": SCREEN}, "judge": {"use": "claude-opus-5-5"}})
+    )
+    assert model_key(site.roles["triage-screen"]) == SCREEN_KEY
+    assert model_key(site.roles["judge"]) == "claude_code:claude-opus-5-5"
+    by_key = load_site(_write(tmp_path, {"triage-screen": {"use": SCREEN_KEY}}))
+    assert model_key(by_key.roles["triage-screen"]) == SCREEN_KEY
+
+
+def test_use_defaults_id_context_and_concurrency_from_the_entry(tmp_path: Path) -> None:
+    spec = load_site(_write(tmp_path, {"triage-screen": {"use": SCREEN}})).roles["triage-screen"]
+    assert (spec.id, spec.context_tokens, spec.concurrency) == (SCREEN, 8192, 4)
+    assert spec.kind == "openai_compat" and spec.model == "DeepSeek-V4-Flash-0731-MXFP4"
+    over = {"use": SCREEN, "id": "mine", "context_tokens": 4096, "concurrency": 2}
+    spec = load_site(_write(tmp_path, {"triage-screen": over})).roles["triage-screen"]
+    assert (spec.id, spec.context_tokens, spec.concurrency) == ("mine", 4096, 2)
+    assert model_key(spec) == SCREEN_KEY
+
+
+def test_use_accepts_transport_settings_and_keeps_the_key(tmp_path: Path) -> None:
+    raw = {"use": SCREEN, "settings": {"base_url": "http://example.invalid:8080"}}
+    spec = load_site(_write(tmp_path, {"triage-screen": raw})).roles["triage-screen"]
+    assert spec.settings["base_url"] == "http://example.invalid:8080"
+    assert spec.settings["cores"] == 64  # the entry's settings are kept beside it
+    assert model_key(spec) == SCREEN_KEY
+
+
+@pytest.mark.parametrize(
+    ("bad", "guard"),
+    [
+        ({"kind": "fake"}, "identity key"),
+        ({"model": "other"}, "identity key"),
+        ({"settings": {"cores": 8}}, "only transport settings"),
+        ({"settings": {"max_tokens": 1}}, "only transport settings"),
+    ],
+)
+def test_use_with_identity_fields_is_refused(
+    tmp_path: Path, bad: dict[str, object], guard: str
+) -> None:
+    # Each case names its own guard: the later model_key check also says "use", so a bare
+    # match on "use" passed with the settings guard deleted.
+    path = _write(tmp_path, {"triage-screen": {"use": SCREEN, **bad}})
+    with pytest.raises(SiteError, match=guard):
+        load_site(path)
+
+
+def test_use_refuses_an_entry_whose_recorded_key_is_not_its_resolved_key() -> None:
+    # load_register already forces every entry's key to equal its backend's, so no site file
+    # reaches this guard; a hand-built register does.
+    register = [
+        replace(e, model_key="openai_compat:other") if e.name == SCREEN else e
+        for e in load_register()
+    ]
+    with pytest.raises(SiteError, match="resolves to"):
+        _use_backend("triage-screen", {"use": SCREEN}, register)
+
+
+def test_use_naming_no_entry_or_another_roles_entry_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SiteError, match="nothing-like-it"):
+        load_site(_write(tmp_path, {"judge": {"use": "nothing-like-it"}}))
+    with pytest.raises(SiteError, match="judge"):
+        load_site(_write(tmp_path, {"judge": {"use": SCREEN}}))
+
+
+def test_a_full_role_site_loads_as_before(tmp_path: Path) -> None:
+    path = tmp_path / "site.yaml"
+    match = re.search(r"```yaml site-config-full\n(.*?)```", README.read_text("utf-8"), re.S)
+    assert match, "README.md has no full-role example"
+    path.write_text(match.group(1), encoding="utf-8")
+    site = load_site(path)
+    assert {r: model_key(b) for r, b in site.roles.items()} == {
+        "triage-screen": "openai_compat:MODEL-FILE-NAME@81eb687abdab",
+        "triage-check": "claude_code:claude-haiku-5-5",
+        "extract": "claude_code:claude-sonnet-5-5",
+        "blind-read": "claude_code:claude-opus-5-5",
+        "judge": "claude_code:claude-opus-5-5",
+    }
+    assert (site.reviewer, site.atlas, site.results, site.cluster) == (None, None, None, None)
+
+
+CLUSTER: dict[str, object] = {
+    "host": "login.example.invalid",
+    "folder": "$WORK/curator",
+    "partition": "cpu",
+    "memory": "200G",
+    "max_hours": 2.5,
+    "llama_server": "$WORK/llama/llama-server",
+    "model_file": "/data/models/m.gguf",
+    "modules": ["gcc", "cmake/3.2"],
+}
+
+
+def _full(tmp_path: Path, **over: object) -> Path:
+    data: dict[str, object] = {
+        "roles": {"judge": {"use": "claude-opus-5-5"}},
+        "reviewer": "E.A.M",
+        "atlas": "~/atlas",
+        "results": "/abs/results",
+        "cluster": dict(CLUSTER),
+    }
+    data.update(over)
+    path = tmp_path / "full.yaml"
+    from ruamel.yaml import YAML
+
+    with path.open("w", encoding="utf-8") as handle:
+        YAML(typ="safe").dump(data, handle)
+    return path
+
+
+def test_top_level_sections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    site = load_site(_full(tmp_path))
+    assert site.reviewer == "E.A.M"
+    assert site.atlas == tmp_path / "home" / "atlas" and isinstance(site.atlas, Path)
+    assert site.results == Path("/abs/results")
+    cluster = site.cluster
+    assert cluster is not None
+    assert (cluster.host, cluster.folder, cluster.partition) == (
+        "login.example.invalid", "$WORK/curator", "cpu",
+    )  # fmt: skip
+    assert cluster.memory == "200G" and cluster.max_hours == 2.5
+    assert (cluster.llama_server, cluster.model_file) == (
+        "$WORK/llama/llama-server", "/data/models/m.gguf",
+    )  # fmt: skip
+    assert cluster.modules == ("gcc", "cmake/3.2")
+    minimal = {k: v for k, v in CLUSTER.items() if k != "modules"}
+    assert load_site(_full(tmp_path, cluster=minimal)).cluster.modules == ()  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("over", "named"),
+    [
+        ({"surprise": 1}, "surprise"),
+        ({"cluster": {**CLUSTER, "extra": 1}}, "extra"),
+        ({"cluster": {**CLUSTER, "memory": "200 GB"}}, "memory"),
+        ({"cluster": {**CLUSTER, "max_hours": 0}}, "max_hours"),
+        ({"cluster": {**CLUSTER, "folder": "$WORKDIR/x"}}, "folder"),
+        ({"cluster": {**CLUSTER, "folder": "$WORK/a,b"}}, "folder"),
+        ({"cluster": {**CLUSTER, "model_file": "relative/m.gguf"}}, "model_file"),
+        ({"cluster": {**CLUSTER, "modules": ["gcc 12"]}}, "modules"),
+        ({"cluster": {**CLUSTER, "modules": ["-x"]}}, "modules"),
+        ({"cluster": {k: v for k, v in CLUSTER.items() if k != "partition"}}, "partition"),
+        ({"cluster": {**CLUSTER, "partition": "cpu p"}}, "partition"),  # B4: --partition=
+        # ssh would read a host starting with '-' as an option: ProxyCommand runs HERE
+        ({"cluster": {**CLUSTER, "host": "-oProxyCommand=touch${IFS}x"}}, "cluster.host"),
+        ({"cluster": {**CLUSTER, "host": "login example.invalid"}}, "cluster.host"),
+        # a path reaches the remote shell: no operator, quote, space or $ after the prefix
+        ({"cluster": {**CLUSTER, "folder": "/scratch/a;touch>x;#"}}, "folder"),
+        ({"cluster": {**CLUSTER, "folder": "$WORK/a$b"}}, "folder"),
+        ({"cluster": {**CLUSTER, "llama_server": "~/bin/llama'server"}}, "llama_server"),
+        ({"cluster": {**CLUSTER, "model_file": "$WORK/m`id`.gguf"}}, "model_file"),
+        ({"cluster": {**CLUSTER, "max_hours": True}}, "max_hours"),
+        ({"cluster": {**CLUSTER, "max_hours": 1e6}}, "max_hours"),
+        ({"atlas": "relative/atlas"}, "atlas"),
+        ({"results": ""}, "results"),
+    ],
+)
+def test_the_new_sections_refuse_what_they_cannot_use(
+    tmp_path: Path, over: dict[str, object], named: str
+) -> None:
+    with pytest.raises(SiteError, match=named):
+        load_site(_full(tmp_path, **over))
+
+
+def test_the_cluster_section_keeps_odd_but_safe_values(tmp_path: Path) -> None:
+    odd = {
+        **CLUSTER,
+        "host": "me@login-2.example.invalid",
+        "folder": "$WORK/a-b_c.d+e@f~g%h/x",
+        "llama_server": "~/bin/llama-server",
+        "max_hours": 999999,
+    }
+    cluster = load_site(_full(tmp_path, cluster=odd)).cluster
+    assert cluster is not None
+    assert (cluster.host, cluster.folder, cluster.llama_server, cluster.max_hours) == (
+        "me@login-2.example.invalid", "$WORK/a-b_c.d+e@f~g%h/x", "~/bin/llama-server", 999999.0,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "over",
+    [{"cluster": {**CLUSTER, "host": "sk-abc"}}, {"reviewer": "Bearer x"}],
+)
+def test_secret_guards_cover_the_new_sections(tmp_path: Path, over: dict[str, object]) -> None:
+    with pytest.raises(SiteError):
+        load_site(_full(tmp_path, **over))
+
+
+def test_default_site_path_honours_CHD_CURATOR_SITE(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chd_curator.site import default_site_path
+
+    monkeypatch.setenv("CHD_CURATOR_SITE", str(tmp_path / "x.yaml"))
+    assert default_site_path() == tmp_path / "x.yaml"
+    monkeypatch.setenv("CHD_CURATOR_SITE", "")
+    assert default_site_path() is None
+    monkeypatch.delenv("CHD_CURATOR_SITE")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert default_site_path() == tmp_path / ".config" / "chd-curator" / "site.yaml"

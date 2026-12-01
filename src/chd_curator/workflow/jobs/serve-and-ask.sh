@@ -6,8 +6,9 @@
 #
 # `--role` and the `ask` arguments follow `chd-curator ask`; this script adds `--role` and `--site`
 # itself (a generated one-role site), so do not repeat them after `--`. The generated site is the
-# given site's entry for the role with ONLY `settings.base_url` replaced, so the answers carry the
-# same `model_key` as the site you wrote. The server's flags are the role's
+# given site's role as the loader resolves it (a `use:` role written out in full from its register
+# entry), with ONLY `settings.base_url` replaced, so the answers carry the same `model_key` as the
+# site you wrote. The server's flags are the role's
 # `settings.server_args` (a string, or a list of words), which are part of that `model_key`, so the
 # flags the register qualifies are the flags that run; `--server-args`, when given, must be the
 # same flags. Exit code: `ask`'s; 2 for a bad argument (a site role with no `server_args`, a

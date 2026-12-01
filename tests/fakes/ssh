@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stand-in for `ssh` in tests: refuses (exit 255) unless called with exactly the options
+# `-o BatchMode=yes -o ConnectTimeout=20 --` (the `--` keeps a host from being read as an option),
+# drops the host, and runs the command with bash on this machine with the fake cluster's tools
+# (tests/fakes/remote) on PATH. WORK is FAKE_SSH_WORK, or unset when that is empty; HOME is
+# FAKE_SSH_HOME, or the caller's HOME when that is unset or empty.
+[ "$1 $2 $3 $4 $5" = "-o BatchMode=yes -o ConnectTimeout=20 --" ] || { echo "bad ssh options: $*" >&2; exit 255; }
+shift 5
+shift
+if [ -n "${FAKE_SSH_WORK-}" ]; then export WORK="$FAKE_SSH_WORK"; else unset WORK; fi
+export HOME="${FAKE_SSH_HOME:-$HOME}"
+export PATH="$(dirname "$0")/remote:$PATH"
+exec bash -c "$*"

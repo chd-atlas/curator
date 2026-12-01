@@ -29,6 +29,8 @@ import os
 import re
 import shlex
 import subprocess
+import sys
+import tempfile
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -55,6 +57,8 @@ from chd_curator import register as register_mod
 from chd_curator import report as report_module
 from chd_curator import requests as requests_module
 from chd_curator import scratch as scratch_module
+from chd_curator import setup_check as setup_check_mod
+from chd_curator import site_init as site_init_mod
 from chd_curator import texts as texts_module
 from chd_curator import triage as triage_module
 from chd_curator.atlas import (
@@ -90,7 +94,7 @@ from chd_curator.records import (
 from chd_curator.review_data import ReviewDataError, Reviewer, build_review_data
 from chd_curator.roles import ROLES
 from chd_curator.run import RUN_FORMAT, RunFormatError, RunPaths, load_batches
-from chd_curator.site import SiteError, load_site, model_key
+from chd_curator.site import SiteError, default_site_path, load_site, model_key
 from chd_curator.write import (
     WriteRefused,
     refuse_anchors,
@@ -2306,3 +2310,177 @@ def qualify_triage_command(
     yaml_out.dump({"entries": [entry]}, out)
     typer.echo("Proposed register entry (not written):")
     typer.echo(out.getvalue().rstrip())
+
+
+def _stdin_is_a_terminal() -> bool:
+    return bool(sys.stdin.isatty())
+
+
+def _site_answer(value: str | None, option: str, question: str, ask: bool) -> str:
+    """The option's value, else (on a terminal) a prompt; otherwise name the option and exit 2."""
+    if value is not None:
+        return value
+    if not ask:
+        raise _fail(f"{option} is required (or run on a terminal to be asked)", 2)
+    return str(typer.prompt(question)).strip()
+
+
+@app.command("site-init")
+def site_init(
+    out: Path | None = typer.Option(None, "--out", help="Where to write; default the site path."),
+    reviewer: str | None = typer.Option(None, "--reviewer", help="Your name or initials."),
+    atlas: str | None = typer.Option(None, "--atlas", help="The atlas checkout (absolute or ~/)."),
+    results: str | None = typer.Option(None, "--results", help="Where run results go."),
+    role: list[str] = typer.Option([], "--role", help="ROLE=ENTRY NAME; repeat once per role."),
+    cluster_host: str | None = typer.Option(None, "--cluster-host"),
+    cluster_folder: str | None = typer.Option(None, "--cluster-folder"),
+    partition: str | None = typer.Option(None, "--partition"),
+    memory: str | None = typer.Option(None, "--memory", help="For example 200G."),
+    max_hours: float | None = typer.Option(None, "--max-hours"),
+    llama_server: str | None = typer.Option(None, "--llama-server"),
+    model_file: str | None = typer.Option(None, "--model-file"),
+    module: list[str] = typer.Option([], "--module", help="A cluster module to load; repeatable."),
+    no_cluster: bool = typer.Option(False, "--no-cluster", help="Write no cluster section."),
+) -> None:
+    """Write a private site file from a few answers; never overwrites one."""
+    target = out if out is not None else default_site_path()
+    if target is None:
+        raise _fail("CHD_CURATOR_SITE is empty: give --out", 2)
+    if os.path.lexists(target):  # a dangling symlink is a name taken too
+        raise _fail(f"{target} exists; choose another --out (nothing was written)", 2)
+    cluster_given = {
+        "--cluster-host": cluster_host,
+        "--cluster-folder": cluster_folder,
+        "--partition": partition,
+        "--memory": memory,
+        "--max-hours": max_hours,
+        "--llama-server": llama_server,
+        "--model-file": model_file,
+    }
+    if no_cluster:
+        given = [n for n, v in cluster_given.items() if v is not None] + (
+            ["--module"] if module else []
+        )
+        if given:
+            raise _fail(f"--no-cluster cannot be combined with {', '.join(given)}", 2)
+    try:
+        register = register_mod.load_register()
+    except register_mod.RegisterError as exc:
+        raise _fail(
+            f"curator's register does not load, so no role can be chosen: {exc}", 2
+        ) from None
+    chosen: dict[str, str] = {}
+    for item in role:
+        name, sep, entry_name = item.partition("=")
+        if not sep or name not in ROLES:
+            raise _fail(f"--role {item!r} must be ROLE=NAME; roles: {', '.join(ROLES)}", 2)
+        chosen[name] = entry_name
+    ask = _stdin_is_a_terminal()
+    reviewer_v = _site_answer(reviewer, "--reviewer", "Your name or initials", ask)
+    atlas_v = _site_answer(atlas, "--atlas", "Path of the atlas checkout", ask)
+    results_v = _site_answer(results, "--results", "Folder for run results", ask)
+    for r in ROLES:
+        entries = [e for e in register if e.role == r]
+        names = [e.name for e in entries]
+        if r not in chosen:
+            if not ask:
+                raise _fail(f"--role {r}=NAME is required; one of {', '.join(names)}", 2)
+            typer.echo(
+                f"Choices for {r}: " + ", ".join(site_init_mod.choice_label(e) for e in entries)
+            )
+            chosen[r] = str(typer.prompt(f"Entry for {r}")).strip()
+        if chosen[r] not in names:
+            raise _fail(f"--role {r}={chosen[r]}: no such entry; {r} has {', '.join(names)}", 2)
+    cluster: site_init_mod.ClusterAnswers | None = None
+    if not no_cluster:
+        text_answers = [
+            _site_answer(cluster_host, "--cluster-host", "Cluster login host", ask),
+            _site_answer(cluster_folder, "--cluster-folder", "Cluster working folder", ask),
+            _site_answer(partition, "--partition", "Partition", ask),
+            _site_answer(memory, "--memory", "Memory, for example 200G", ask),
+            _site_answer(
+                None if max_hours is None else str(max_hours), "--max-hours", "Max hours", ask
+            ),
+            _site_answer(
+                llama_server, "--llama-server", "Path of llama-server on the cluster", ask
+            ),
+            _site_answer(model_file, "--model-file", "Path of the model file on the cluster", ask),
+        ]
+        try:
+            hours = float(text_answers[4])
+        except ValueError:
+            raise _fail(f"--max-hours must be a number: {text_answers[4]!r}", 2) from None
+        cluster = site_init_mod.ClusterAnswers(
+            host=text_answers[0],
+            folder=text_answers[1],
+            partition=text_answers[2],
+            memory=text_answers[3],
+            max_hours=hours,
+            llama_server=text_answers[5],
+            model_file=text_answers[6],
+            modules=tuple(module),
+        )
+    text = site_init_mod.site_text(
+        site_init_mod.SiteAnswers(reviewer_v, atlas_v, results_v, chosen, cluster)
+    )
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".site-init-", suffix=".yaml")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        tmp.chmod(0o600)
+        load_site(tmp)
+        os.link(tmp, target)  # refuses any existing name, a dangling symlink too, atomically
+    except FileExistsError:
+        raise _fail(f"{target} appeared meanwhile; nothing was overwritten", 2) from None
+    except SiteError as exc:
+        raise _fail(str(exc), 2) from None
+    except OSError as exc:
+        raise _fail(f"cannot write {target}: {exc.strerror or exc}", 1) from None
+    finally:
+        tmp.unlink(missing_ok=True)
+    typer.echo(f"wrote {target}")
+
+
+@app.command("check-setup")
+def check_setup(
+    site: Path | None = typer.Option(None, "--site", help="The site file; default the site path."),
+    fix: bool = typer.Option(
+        False, "--fix", help="Offer to run the one fix it can: the cluster curator's install."
+    ),
+) -> None:
+    """Check the site file, roles, claude, atlas, results and cluster; submits no job."""
+    path = site if site is not None else default_site_path()
+    if path is None:
+        raise _fail("CHD_CURATOR_SITE is empty: give --site", 2)
+
+    def show(finding: setup_check_mod.Finding) -> None:
+        typer.echo(f"{'ok  ' if finding.ok else 'FAIL'} {finding.name}: {finding.detail}")
+        if not finding.ok and finding.fix:
+            typer.echo(f"     fix: {finding.fix}")
+
+    findings = setup_check_mod.run_checks(path)
+    for finding in findings:
+        show(finding)
+    failing = next((f for f in findings if f.name == "cluster-curator" and f.command), None)
+    if fix and failing is not None and failing.command is not None:
+        cluster = load_site(path).cluster
+        if cluster is not None:
+            typer.echo(f"Remote command: {failing.command}")
+            try:
+                yes = typer.confirm(f"Run it on {cluster.host}?", default=False)
+            except typer.Abort:  # stdin at its end, or ctrl-C: a no
+                typer.echo("\nno answer: nothing was run")
+                yes = False
+            if yes:
+                code, output = setup_check_mod.run_remote(cluster.host, failing.command)
+                if output.strip():
+                    typer.echo(output.rstrip())
+                if code != 0:
+                    typer.echo(f"the command exited {code}")
+                again = setup_check_mod.check_cluster_curator_again(cluster)
+                show(again)
+                findings = [again if f.name == "cluster-curator" else f for f in findings]
+    if not all(f.ok for f in findings):
+        raise typer.Exit(code=2)
