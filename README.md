@@ -737,6 +737,16 @@ chd-curator check-site --site /path/to/site.yaml [--shadow-role triage-screen]
 Exit 0 when every role is configured and allowed (or shadowed); exit 2, one line per role, when not.
 Only `triage-screen` may be shadowed: in shadow the check decides every hit.
 
+### Writing and checking a site file
+
+`chd-curator site-init` writes a site file from a few answers (it never overwrites one), and
+`chd-curator check-setup [--site PATH] [--fix]` checks the whole setup and prints one line per
+check: `site`, `roles`, `claude`, `atlas`, `results` and, with a cluster section, `ssh`,
+`cluster-paths`, `cluster-curator`, `llama-server`, `model-files` and `partition`. It exits 0 when
+every line is `ok` and 2 otherwise, each failing line followed by its fix, and it never submits a
+job. `--fix` offers the one fix it can run, the install of the cluster's curator, and runs it only
+after you answer yes.
+
 ### Asking a role's model
 
 ```bash

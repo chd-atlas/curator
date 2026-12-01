@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for `sbatch` that must never run: records the call in FAKE_SBATCH_LOG and fails.
+echo "$@" >> "${FAKE_SBATCH_LOG:-/dev/null}"
+exit 99

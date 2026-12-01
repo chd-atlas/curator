@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in for `uv`: logs each call to FAKE_UV_LOG; `uv venv <dir>` makes <dir>/bin/python (the
+# interpreter named in FAKE_UV_PYTHON) and <dir>/bin/chd-curator; `uv pip install` does nothing.
+echo "$@" >> "${FAKE_UV_LOG:-/dev/null}"
+if [ "$1" = "venv" ]; then
+  for last; do :; done
+  mkdir -p "$last/bin"
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$FAKE_UV_PYTHON" > "$last/bin/python"
+  printf '#!/bin/sh\nexit 0\n' > "$last/bin/chd-curator"
+  chmod +x "$last/bin/python" "$last/bin/chd-curator"
+fi
+exit 0

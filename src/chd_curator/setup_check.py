@@ -1,0 +1,470 @@
+"""Check a whole setup in one pass: the site file, the roles, ``claude``, the atlas, the results
+folder and, when the site names a cluster, the cluster.
+
+``run_checks`` returns one :class:`Finding` per check, in a fixed order, and never raises for a
+bad setup: a bad setup is what it reports. It never submits a job. The only thing it can run on
+the cluster besides read-only probes is the install command of a failing ``cluster-curator`` check,
+and the caller does that only after the user says yes.
+
+Cluster commands go through ``ssh -o BatchMode=yes -o ConnectTimeout=20 <host> <command>``, one
+ssh per check at most, so ``sinfo`` is asked of the cluster and never of this machine.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import os
+import shlex
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from chd_curator.register import RegisterError, find_entry, load_register
+from chd_curator.register import allowed as allowed
+from chd_curator.site import ClusterSpec, Site, SiteError, load_site, model_key
+
+DISTRIBUTION: Final = "chd-curator"
+REPOSITORY: Final = "https://github.com/chd-atlas/curator"
+SSH_OPTIONS: Final = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=20")
+SSH_SECONDS: Final = 120
+# Run on the cluster by the venv's own interpreter: its version and the commit it was built from.
+_IDENTITY_CODE: Final = (
+    "import importlib.metadata as m, json\n"
+    f"d = m.distribution({DISTRIBUTION!r})\n"
+    "t = d.read_text('direct_url.json')\n"
+    "c = (json.loads(t).get('vcs_info') or {}).get('commit_id') if t else None\n"
+    "print(d.version, c or '')\n"
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One check's result; ``command`` is a remote command that would fix it, when there is one."""
+
+    name: str
+    ok: bool
+    detail: str
+    fix: str = ""
+    command: str | None = None
+
+
+def running_curator() -> tuple[str, str | None]:
+    """The running curator's version and the commit it was installed from (``None`` if not VCS)."""
+    dist = importlib.metadata.distribution(DISTRIBUTION)
+    commit: str | None = None
+    text = dist.read_text("direct_url.json")
+    if text:
+        try:
+            info = json.loads(text).get("vcs_info") or {}
+        except (ValueError, AttributeError):
+            info = {}
+        value = info.get("commit_id") if isinstance(info, dict) else None
+        commit = value if isinstance(value, str) and value else None
+    return dist.version, commit
+
+
+def curator_venv(folder: str, commit: str | None, version: str) -> str:
+    return f"{folder}/curator-{commit[:12] if commit else 'v' + version}"
+
+
+def install_command(
+    spec: ClusterSpec, commit: str | None, *, version: str = "", folder: str | None = None
+) -> str:
+    """The command that builds the cluster's curator venv from this curator's commit (or tag)."""
+    venv = curator_venv(folder if folder is not None else spec.folder, commit, version)
+    ref = commit if commit else f"v{version}"
+    return (
+        f"uv venv --python 3.12 {venv} && "
+        f'uv pip install --python {venv}/bin/python "git+{REPOSITORY}@{ref}"'
+    )
+
+
+def parse_time_limit(text: str) -> float | None:
+    """Hours in a Slurm limit (``D-HH:MM:SS``, ``HH:MM:SS``, ``MM:SS``, ``infinite``), else None."""
+    t = text.strip()
+    if t.lower() in ("infinite", "unlimited"):
+        return float("inf")
+    days = 0
+    if "-" in t:
+        d, _, t = t.partition("-")
+        if not d.isdigit():
+            return None
+        days = int(d)
+    parts = t.split(":")
+    if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+        return None
+    nums = [int(p) for p in parts]
+    seconds = nums[-1] + 60 * nums[-2] + (3600 * nums[-3] if len(nums) == 3 else 0)
+    return days * 24 + seconds / 3600
+
+
+def _ssh(host: str, command: str) -> tuple[int, str]:
+    try:
+        done = subprocess.run(
+            ["ssh", *SSH_OPTIONS, host, command],
+            capture_output=True,
+            text=True,
+            timeout=SSH_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError:
+        return 127, "ssh is not installed here"
+    except subprocess.TimeoutExpired:
+        return 124, f"no answer from {host} in {SSH_SECONDS} s"
+    return done.returncode, (done.stdout if done.returncode == 0 else done.stdout + done.stderr)
+
+
+def run_remote(host: str, command: str) -> tuple[int, str]:
+    """Run ``command`` on ``host`` through ssh (the ``--fix`` step); its exit code and output."""
+    return _ssh(host, command)
+
+
+def _problem(name: str, detail: str, fix: str, command: str | None = None) -> Finding:
+    return Finding(name, False, detail, fix, command)
+
+
+def _site_checks(site: Site, shadow_roles: Sequence[str]) -> list[Finding]:
+    register = load_register()
+    out: list[Finding] = []
+    if site.reviewer:
+        out.append(Finding("site", True, f"loaded; reviewer {site.reviewer}"))
+    else:
+        out.append(
+            _problem("site", "no reviewer in the site file", "add reviewer to the site file")
+        )
+    parts: list[str] = []
+    bad: list[str] = []
+    for role, spec in site.roles.items():
+        key = model_key(spec)
+        if allowed(role, spec, register) is not None:
+            parts.append(f"{role}={key}")
+        elif role in shadow_roles:
+            parts.append(f"{role}={key} (runs in shadow)")
+        else:
+            parts.append(f"{role}={key}")
+            bad.append(role)
+    if bad:
+        out.append(
+            _problem(
+                "roles",
+                "; ".join(parts) + f"; not qualified: {', '.join(bad)}",
+                "use a register entry whose verdict is pass or reference for "
+                + ", ".join(bad)
+                + " (use: <entry name>)",
+            )
+        )
+    else:
+        out.append(Finding("roles", True, "; ".join(parts)))
+    return out
+
+
+def _check_claude(site: Site) -> Finding:
+    needed = any(s.kind == "claude_code" for s in site.roles.values())
+    try:
+        done = subprocess.run(
+            ["claude", "--version"], capture_output=True, text=True, timeout=10, check=False
+        )
+        ok = done.returncode == 0
+        detail = (done.stdout.strip() or done.stderr.strip()).splitlines()
+        text = detail[0] if detail else f"exit {done.returncode}"
+    except FileNotFoundError:
+        ok, text = False, "claude is not on PATH"
+    except subprocess.TimeoutExpired:
+        ok, text = False, "claude --version did not answer in 10 s"
+    if ok:
+        return Finding("claude", True, text)
+    if not needed:
+        return Finding("claude", True, f"{text}; no role uses claude_code")
+    return _problem(
+        "claude", text, "install Claude Code and sign in once (run claude), then check again"
+    )
+
+
+def _check_atlas(site: Site) -> Finding:
+    if site.atlas is None:
+        return _problem("atlas", "no atlas in the site file", "add atlas to the site file")
+    atlas = site.atlas
+    cli = atlas / ".venv" / "bin" / "chd-atlas"
+    env = {**os.environ, "PYTHONPATH": str(atlas / "src")}
+    try:
+        done = subprocess.run(
+            [str(cli), "--help"], capture_output=True, text=True, env=env, timeout=60, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _problem(
+            "atlas",
+            f"cannot run {cli}: {exc}",
+            f"create the atlas venv ({atlas}/.venv) and install it there",
+        )
+    if done.returncode != 0:
+        return _problem(
+            "atlas",
+            f"{cli} --help exited {done.returncode}",
+            f"reinstall the atlas into {atlas}/.venv",
+        )
+    detail = "chd-atlas runs"
+    try:
+        count = subprocess.run(
+            ["git", "-C", str(atlas), "rev-list", "--count", "HEAD..origin/dev"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        count = None
+    if count is None or count.returncode != 0:
+        detail += "; origin/dev not fetched"
+    elif count.stdout.strip() not in ("", "0"):
+        detail += f"; {count.stdout.strip()} commits behind origin/dev as last fetched; git pull"
+    return Finding("atlas", True, detail)
+
+
+def _check_results(site: Site) -> Finding:
+    if site.results is None:
+        return _problem("results", "no results in the site file", "add results to the site file")
+    path = site.results
+    if path.exists() and not path.is_dir():
+        return _problem("results", f"{path} is not a folder", "point results at a folder")
+    if site.atlas is not None:
+        real, atlas = Path(os.path.realpath(path)), Path(os.path.realpath(site.atlas))
+        if real == atlas or atlas in real.parents:
+            return _problem(
+                "results",
+                f"{path} is inside the atlas checkout",
+                "point results at a folder outside the atlas",
+            )
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if os.access(probe, os.W_OK | os.X_OK):
+        return Finding(
+            "results", True, f"{path} is writable" if probe == path else f"{path} can be created"
+        )
+    return _problem("results", f"{probe} is not writable", f"make {probe} writable by you")
+
+
+@dataclass(frozen=True)
+class _Paths:
+    folder: str | None
+    llama: str | None
+    model: str | None
+
+
+def _expand(path: str, work: str, home: str) -> str | None:
+    if path.startswith("$WORK/"):
+        return f"{work}/{path[6:]}" if work else None
+    if path.startswith("~/"):
+        return f"{home}/{path[2:]}" if home else None
+    return path
+
+
+def _cluster_paths(spec: ClusterSpec) -> tuple[Finding, _Paths | None]:
+    code, out = _ssh(spec.host, 'printf "%s\\n%s\\n" "${WORK-}" "$HOME"')
+    if code != 0:
+        return _problem("cluster-paths", f"cannot read WORK and HOME: {out.strip()}", ""), None
+    lines = out.split("\n")
+    work, home = (lines + ["", ""])[:2]
+    paths = _Paths(
+        _expand(spec.folder, work, home),
+        _expand(spec.llama_server, work, home),
+        _expand(spec.model_file, work, home),
+    )
+    unresolved = [
+        name
+        for name, value in (
+            ("folder", paths.folder),
+            ("llama_server", paths.llama),
+            ("model_file", paths.model),
+        )
+        if value is None
+    ]
+    if unresolved:
+        return (
+            _problem(
+                "cluster-paths",
+                f"$WORK is not set on {spec.host}, so {', '.join(unresolved)} cannot be resolved",
+                "use an absolute path (or ~/) for them in the cluster section",
+            ),
+            None,
+        )
+    return Finding("cluster-paths", True, f"folder {paths.folder}"), paths
+
+
+def _check_curator(spec: ClusterSpec, folder: str) -> Finding:
+    version, commit = running_curator()
+    venv = curator_venv(folder, commit, version)
+    command = install_command(spec, commit, version=version, folder=folder)
+    code, out = _ssh(
+        spec.host,
+        f"test -x {shlex.quote(venv)}/bin/chd-curator && "
+        f"{shlex.quote(venv)}/bin/python -I -c {shlex.quote(_IDENTITY_CODE)}",
+    )
+    if code != 0:
+        return _problem(
+            "cluster-curator",
+            f"no working chd-curator in {venv}",
+            command,
+            command,
+        )
+    seen = out.split()
+    remote_version = seen[0] if seen else ""
+    remote_commit = seen[1] if len(seen) > 1 else None
+    if remote_version != version or (commit is not None and remote_commit != commit):
+        return _problem(
+            "cluster-curator",
+            f"{venv} holds {remote_version or '?'} ({remote_commit or 'no commit'}); "
+            f"this curator is {version} ({commit or 'no commit'})",
+            command,
+            command,
+        )
+    how = f"commit {commit[:12]}" if commit else "version only (this install records no commit)"
+    return Finding("cluster-curator", True, f"{venv} is {version}; compared by {how}")
+
+
+def check_cluster_curator_again(spec: ClusterSpec) -> Finding:
+    """The ``cluster-curator`` check alone, for after ``--fix``."""
+    _, paths = _cluster_paths(spec)
+    if paths is None or paths.folder is None:
+        return _problem("cluster-curator", "skipped: cluster paths unresolved", "")
+    return _check_curator(spec, paths.folder)
+
+
+def _expected_files(site: Site) -> list[tuple[str, int]] | None:
+    """The (name, bytes) weights the screen role's register entry records, else None."""
+    spec = site.roles.get("triage-screen")
+    if spec is None:
+        return None
+    key = model_key(spec)
+    try:
+        entry = find_entry("triage-screen", key, load_register())
+    except RegisterError:
+        return None
+    weights = (entry.backend.get("settings") or {}).get("weights") or {}
+    files: list[tuple[str, int]] = []
+    items: list[Any] = weights.get("files") or []
+    if not items and weights.get("file"):
+        items = [{"name": weights["file"], "bytes": weights.get("bytes")}]
+    for item in items:
+        if isinstance(item.get("bytes"), int) and isinstance(item.get("name"), str):
+            files.append((item["name"], item["bytes"]))
+    return files or None
+
+
+def _check_model_files(site: Site, spec: ClusterSpec, model: str) -> Finding:
+    folder, _, base = model.rpartition("/")
+    code, out = _ssh(spec.host, f"cd {shlex.quote(folder)} && stat -c '%s %n' -- *")
+    listing: dict[str, int] = {}
+    if code == 0:
+        for line in out.splitlines():
+            size, _, name = line.partition(" ")
+            if size.isdigit() and name:
+                listing[name] = int(size)
+    if base not in listing:
+        return _problem(
+            "model-files",
+            f"{model} does not exist on {spec.host}",
+            "put the model file there, or correct model_file in the cluster section",
+        )
+    expected = _expected_files(site)
+    if expected is None:
+        return Finding("model-files", True, f"{model} exists; sizes unchecked (no register entry)")
+    for name, want in expected:
+        suffix = name[1:] if name.startswith("…") else None
+        names = sorted(n for n in listing if (n.endswith(suffix) if suffix else n == name))
+        if not names:
+            return _problem(
+                "model-files",
+                f"no file in {folder} for {name}",
+                "download the missing file next to model_file",
+            )
+        if not any(listing[n] == want for n in names):
+            return _problem(
+                "model-files",
+                f"{names[0]} is {listing[names[0]]} bytes, the register records {want}",
+                f"download {names[0]} again",
+            )
+    return Finding("model-files", True, f"{len(expected)} file(s) match the register's sizes")
+
+
+def _check_partition(spec: ClusterSpec) -> Finding:
+    code, out = _ssh(spec.host, f"sinfo -h -p {shlex.quote(spec.partition)} -o %l")
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()] if code == 0 else []
+    if code != 0 or not lines:
+        return _problem(
+            "partition",
+            f"{spec.host} knows no partition {spec.partition!r}",
+            "correct partition in the cluster section",
+        )
+    limits = [parse_time_limit(ln) for ln in lines]
+    known = [h for h in limits if h is not None]
+    if not known:
+        return _problem("partition", f"unreadable time limit {lines[0]!r}", "ask the cluster")
+    limit = min(known)
+    if spec.max_hours > limit:
+        return _problem(
+            "partition",
+            f"{spec.partition} allows {lines[0]}, max_hours is {spec.max_hours:g}",
+            f"lower max_hours to {limit:g} or less, or choose another partition",
+        )
+    return Finding("partition", True, f"{spec.partition} allows {lines[0]}")
+
+
+def _cluster_checks(site: Site, spec: ClusterSpec) -> list[Finding]:
+    code, out = _ssh(spec.host, "true")
+    if code != 0:
+        why = f"skipped: ssh failed ({out.strip()})"
+        names = ("cluster-paths", "cluster-curator", "llama-server", "model-files", "partition")
+        return [
+            _problem(
+                "ssh",
+                f"cannot reach {spec.host}: {out.strip()}",
+                "set up key-based ssh to the host (BatchMode: no password prompt)",
+            ),
+            *[_problem(n, why, "") for n in names],
+        ]
+    found = [Finding("ssh", True, f"{spec.host} answers")]
+    paths_finding, paths = _cluster_paths(spec)
+    found.append(paths_finding)
+    skipped = "skipped: cluster paths unresolved"
+    if paths is None or paths.folder is None:
+        found.append(_problem("cluster-curator", skipped, ""))
+    else:
+        found.append(_check_curator(spec, paths.folder))
+    if paths is None or paths.llama is None:
+        found.append(_problem("llama-server", skipped, ""))
+    else:
+        code, _ = _ssh(spec.host, f"test -x {shlex.quote(paths.llama)}")
+        found.append(
+            Finding("llama-server", True, f"{paths.llama} is executable")
+            if code == 0
+            else _problem(
+                "llama-server",
+                f"{paths.llama} is not an executable file",
+                "correct llama_server in the cluster section",
+            )
+        )
+    if paths is None or paths.model is None:
+        found.append(_problem("model-files", skipped, ""))
+    else:
+        found.append(_check_model_files(site, spec, paths.model))
+    found.append(_check_partition(spec))
+    return found
+
+
+def run_checks(
+    site_path: Path, *, shadow_roles: Sequence[str] = ("triage-screen",)
+) -> list[Finding]:
+    """Every check, in order: site, roles, claude, atlas, results, then the cluster's."""
+    try:
+        site = load_site(site_path)
+    except SiteError as exc:
+        return [_problem("site", str(exc), f"correct {site_path}, or write one with site-init")]
+    found = _site_checks(site, shadow_roles)
+    found += [_check_claude(site), _check_atlas(site), _check_results(site)]
+    if site.cluster is not None:
+        found += _cluster_checks(site, site.cluster)
+    return found

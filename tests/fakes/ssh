@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for `ssh` in tests: skips the `-o X` options, drops the host, and runs the command with
+# bash on this machine. WORK is FAKE_SSH_WORK, or unset when that is empty; HOME is FAKE_SSH_HOME.
+while [ "$1" = "-o" ]; do shift 2; done
+shift
+if [ -n "${FAKE_SSH_WORK-}" ]; then export WORK="$FAKE_SSH_WORK"; else unset WORK; fi
+export HOME="${FAKE_SSH_HOME:-$HOME}"
+exec bash -c "$*"

@@ -57,6 +57,7 @@ from chd_curator import register as register_mod
 from chd_curator import report as report_module
 from chd_curator import requests as requests_module
 from chd_curator import scratch as scratch_module
+from chd_curator import setup_check as setup_check_mod
 from chd_curator import site_init as site_init_mod
 from chd_curator import texts as texts_module
 from chd_curator import triage as triage_module
@@ -2435,3 +2436,41 @@ def site_init(
         tmp.unlink(missing_ok=True)
         raise
     typer.echo(f"wrote {target}")
+
+
+@app.command("check-setup")
+def check_setup(
+    site: Path | None = typer.Option(None, "--site", help="The site file; default the site path."),
+    fix: bool = typer.Option(
+        False, "--fix", help="Offer to run the one fix it can: the cluster curator's install."
+    ),
+) -> None:
+    """Check the site file, roles, claude, atlas, results and cluster; submits no job."""
+    path = site if site is not None else default_site_path()
+    if path is None:
+        raise _fail("CHD_CURATOR_SITE is empty: give --site", 2)
+
+    def show(finding: setup_check_mod.Finding) -> None:
+        typer.echo(f"{'ok  ' if finding.ok else 'FAIL'} {finding.name}: {finding.detail}")
+        if not finding.ok and finding.fix:
+            typer.echo(f"     fix: {finding.fix}")
+
+    findings = setup_check_mod.run_checks(path)
+    for finding in findings:
+        show(finding)
+    failing = next((f for f in findings if f.name == "cluster-curator" and f.command), None)
+    if fix and failing is not None and failing.command is not None:
+        cluster = load_site(path).cluster
+        if cluster is not None:
+            typer.echo(f"Remote command: {failing.command}")
+            if typer.confirm(f"Run it on {cluster.host}?", default=False):
+                code, output = setup_check_mod.run_remote(cluster.host, failing.command)
+                if output.strip():
+                    typer.echo(output.rstrip())
+                if code != 0:
+                    typer.echo(f"the command exited {code}")
+                again = setup_check_mod.check_cluster_curator_again(cluster)
+                show(again)
+                findings = [again if f.name == "cluster-curator" else f for f in findings]
+    if not all(f.ok for f in findings):
+        raise typer.Exit(code=2)

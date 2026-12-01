@@ -302,6 +302,8 @@ def test_every_curator_command_and_option_the_files_name_exists() -> None:
         "integrate",
         "job-script",
         "report",
+        "site-init",
+        "check-setup",
         "qualify",
     }
     allowed = set().union(*(_options(c) for c in commands.values()))

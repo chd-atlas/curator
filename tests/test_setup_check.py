@@ -1,0 +1,370 @@
+"""``chd-curator check-setup`` reads a whole setup and says what to fix; it never submits a job."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from chd_curator import setup_check
+from chd_curator.cli import app
+from chd_curator.register import load_register
+from chd_curator.setup_check import parse_time_limit
+
+runner = CliRunner()
+FAKES = Path(__file__).parent / "fakes"
+NAMES = [
+    "site",
+    "roles",
+    "claude",
+    "atlas",
+    "results",
+    "ssh",
+    "cluster-paths",
+    "cluster-curator",
+    "llama-server",
+    "model-files",
+    "partition",
+]
+ROLES = {
+    "triage-screen": "qwen3-30b-a3b-q4km",
+    "triage-check": "claude-haiku-5-5",
+    "extract": "claude-sonnet-5-5",
+    "blind-read": "claude-opus-5-5",
+    "judge": "claude-opus-5-5",
+}
+VERSION = importlib.metadata.version("chd-curator")
+QWEN = next(e for e in load_register() if e.name == "qwen3-30b-a3b-q4km")
+QWEN_FILE = str(QWEN.backend["settings"]["weights"]["file"])
+QWEN_BYTES = int(QWEN.backend["settings"]["weights"]["bytes"])
+
+
+def _site_text(
+    root: Path, *, model_file: str = f"$WORK/models/{QWEN_FILE}", cluster: bool = True
+) -> str:
+    lines = [
+        "reviewer: E.A.M",
+        f"atlas: {root / 'atlas'}",
+        f"results: {root / 'results'}",
+        "roles:",
+    ]
+    for role, name in ROLES.items():
+        lines += [f"  {role}:", f"    use: {name}"]
+    if cluster:
+        lines += [
+            "cluster:",
+            "  host: login.example.invalid",
+            "  folder: $WORK/curator",
+            "  partition: cpu",
+            "  memory: 200G",
+            "  max_hours: 3",
+            "  llama_server: $WORK/llama/llama-server",
+            f"  model_file: {model_file}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _git(path: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A complete fake setup under tmp_path; returns the site file's path."""
+    atlas = tmp_path / "atlas"
+    (atlas / ".venv" / "bin").mkdir(parents=True)
+    (atlas / "src").mkdir()
+    cli = atlas / ".venv" / "bin" / "chd-atlas"
+    cli.write_text("#!/bin/sh\nexit 0\n")
+    cli.chmod(0o755)
+    _git(tmp_path, "init", "-q", "atlas")
+    _git(atlas, "commit", "-q", "--allow-empty", "-m", "x")
+    _git(atlas, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    (tmp_path / "results").mkdir()
+    work = tmp_path / "work"
+    (work / "models").mkdir(parents=True)
+    (work / "llama").mkdir()
+    server = work / "llama" / "llama-server"
+    server.write_text("#!/bin/sh\n")
+    server.chmod(0o755)
+    with (work / "models" / QWEN_FILE).open("wb") as f:
+        f.truncate(QWEN_BYTES)
+    venv = work / "curator" / f"curator-v{VERSION}"
+    (venv / "bin").mkdir(parents=True)
+    for name, body in (
+        ("python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'),
+        ("chd-curator", "#!/bin/sh\nexit 0\n"),
+    ):
+        (venv / "bin" / name).write_text(body)
+        (venv / "bin" / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{FAKES}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_SSH_WORK", str(work))
+    monkeypatch.setenv("FAKE_SSH_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("FAKE_SINFO_LIMIT", "4:00:00")
+    monkeypatch.setenv("FAKE_SBATCH_LOG", str(tmp_path / "sbatch.log"))
+    monkeypatch.setenv("FAKE_UV_LOG", str(tmp_path / "uv.log"))
+    monkeypatch.setenv("FAKE_UV_PYTHON", sys.executable)
+    monkeypatch.setenv("CLAUDE_STUB_PYTHON", sys.executable)
+    monkeypatch.setenv("STUB_LOG", str(tmp_path / "claude.log"))
+    monkeypatch.setenv("CHD_CURATOR_SITE", "")
+    monkeypatch.setattr(setup_check, "running_curator", lambda: (VERSION, None))
+    site = tmp_path / "site.yaml"
+    site.write_text(_site_text(tmp_path))
+    return site
+
+
+def _lines(output: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in output.splitlines():
+        if line.startswith(("ok   ", "FAIL ")):
+            name, _, detail = line[5:].partition(": ")
+            out[name] = line[:4].strip() + " " + detail
+    return out
+
+
+def _check(site: Path, *extra: str, **kw: str) -> tuple[int, str]:
+    result = runner.invoke(app, ["check-setup", "--site", str(site), *extra], **kw)
+    return result.exit_code, result.output
+
+
+def test_a_complete_fake_site_is_all_ok(env: Path) -> None:
+    code, out = _check(env)
+    assert code == 0, out
+    lines = [ln for ln in out.splitlines() if ln.startswith(("ok   ", "FAIL "))]
+    assert [ln[5:].split(":")[0] for ln in lines] == NAMES
+    assert all(ln.startswith("ok   ") for ln in lines), out
+
+
+def test_roles_line_prints_each_model_key(env: Path) -> None:
+    _, out = _check(env)
+    roles = _lines(out)["roles"]
+    keys = {e.name: e.model_key for e in load_register()}
+    for name in ROLES.values():
+        assert keys[name] in roles
+    assert "triage-screen" in roles and "(runs in shadow)" in roles
+
+
+def test_an_unqualified_role_other_than_the_screen_fails(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = setup_check.allowed
+    monkeypatch.setattr(
+        setup_check,
+        "allowed",
+        lambda role, b, reg: None if role == "extract" else real(role, b, reg),
+    )
+    code, out = _check(env)
+    assert code == 2
+    assert out.splitlines()[
+        [ln[5:].split(":")[0] for ln in out.splitlines()].index("roles")
+    ].startswith("FAIL")
+    assert "extract" in out and "     fix: " in out
+
+
+@pytest.mark.parametrize(
+    ("limit", "ok"),
+    [
+        ("2:00:00", False),
+        ("7-00:00:00", True),
+        ("infinite", True),
+        ("3:00:00", True),
+        ("30:00", False),
+    ],
+)
+def test_partition_limit_below_max_hours_fails(
+    env: Path, monkeypatch: pytest.MonkeyPatch, limit: str, ok: bool
+) -> None:
+    monkeypatch.setenv("FAKE_SINFO_LIMIT", limit)
+    code, out = _check(env)
+    line = out.split("partition:")[0].splitlines()[-1]
+    assert line.startswith("ok   " if ok else "FAIL ")
+    assert code == (0 if ok else 2), out
+    if not ok:
+        assert "max_hours" in out.split("partition:")[1]
+
+
+def test_an_unknown_partition_fails(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_SINFO_LIMIT", "")
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["partition"].startswith("FAIL")
+
+
+def test_time_limits_parse() -> None:
+    assert parse_time_limit("7-00:00:00") == 168.0
+    assert parse_time_limit("1-12:00:00") == 36.0
+    assert parse_time_limit("4:00:00") == 4.0
+    assert parse_time_limit("30:00") == 0.5
+    assert parse_time_limit("infinite") == float("inf")
+    assert parse_time_limit("") is None
+    assert parse_time_limit("UNLIMITED") == float("inf")
+
+
+def test_cluster_curator_mismatch_prints_the_install_command(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    monkeypatch.setattr(setup_check, "running_curator", lambda: (VERSION, commit))
+    code, out = _check(env)
+    assert code == 2
+    line = _lines(out)["cluster-curator"]
+    assert line.startswith("FAIL")
+    fix = out.split("cluster-curator:")[1].split("     fix: ")[1].splitlines()[0]
+    assert "uv venv" in fix and f"@{commit}" in fix and "curator-0123456789ab" in fix
+
+
+def test_with_no_commit_the_versions_are_compared_and_it_says_so(env: Path) -> None:
+    _, out = _check(env)
+    assert "version only" in _lines(out)["cluster-curator"]
+
+
+def test_a_wrong_remote_version_fails(env: Path, tmp_path: Path) -> None:
+    py = tmp_path / "work" / "curator" / f"curator-v{VERSION}" / "bin" / "python"
+    py.write_text("#!/bin/sh\necho 0.0.0 \n")
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["cluster-curator"].startswith("FAIL")
+
+
+def test_model_files_matched_by_suffix_and_size(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = next(e for e in load_register() if e.name == "deepseek-v4-flash-cpu")
+    files = entry.backend["settings"]["weights"]["files"]
+    models = tmp_path / "work" / "models"
+    for f in files:
+        with (models / f"DeepSeek{f['name'][1:]}").open("wb") as h:
+            h.truncate(f["bytes"])
+    first = f"DeepSeek{files[0]['name'][1:]}"
+    env.write_text(
+        _site_text(tmp_path, model_file=f"$WORK/models/{first}").replace(
+            "use: qwen3-30b-a3b-q4km", "use: deepseek-v4-flash-cpu"
+        )
+    )
+    code, out = _check(env)
+    assert code == 0, out
+    second = models / f"DeepSeek{files[1]['name'][1:]}"
+    with second.open("wb") as h:
+        h.truncate(files[1]["bytes"] - 1)
+    code, out = _check(env)
+    assert code == 2
+    detail = out.split("model-files:")[1]
+    assert second.name in detail
+    assert str(files[1]["bytes"]) in detail and str(files[1]["bytes"] - 1) in detail
+
+
+def test_a_model_file_no_entry_describes_is_only_checked_for_existence(
+    env: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "work" / "models" / "other.gguf").write_text("x")
+    text = _site_text(tmp_path, model_file="$WORK/models/other.gguf")
+    own = "    id: x\n    kind: fake\n    model: m\n    context_tokens: 1000\n    concurrency: 1"
+    env.write_text(text.replace("    use: qwen3-30b-a3b-q4km", own))
+    code, out = _check(env)
+    assert "unchecked" in _lines(out)["model-files"], out
+    (tmp_path / "work" / "models" / "other.gguf").unlink()
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["model-files"].startswith("FAIL")
+
+
+def test_unset_WORK_is_a_finding_not_a_crash(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_SSH_WORK", "")
+    code, out = _check(env)
+    assert code == 2
+    lines = _lines(out)
+    assert lines["cluster-paths"].startswith("FAIL")
+    for name in ("cluster-curator", "llama-server", "model-files"):
+        assert "skipped: cluster paths unresolved" in lines[name]
+    assert lines["partition"].startswith("ok")
+
+
+def test_no_cluster_section_skips_the_cluster_checks(env: Path, tmp_path: Path) -> None:
+    env.write_text(_site_text(tmp_path, cluster=False))
+    code, out = _check(env)
+    assert code == 0, out
+    assert list(_lines(out)) == NAMES[:5]
+
+
+def test_a_missing_reviewer_atlas_or_results_each_fail_with_a_fix(
+    env: Path, tmp_path: Path
+) -> None:
+    text = env.read_text()
+    for key, line in (("reviewer", "site"), ("atlas", "atlas"), ("results", "results")):
+        env.write_text(
+            "\n".join(ln for ln in text.splitlines() if not ln.startswith(f"{key}:")) + "\n"
+        )
+        code, out = _check(env)
+        assert code == 2
+        assert _lines(out)[line].startswith("FAIL")
+        assert f"fix: add {key} to the site file" in out
+
+
+def test_results_inside_the_atlas_fails_and_is_never_created(env: Path, tmp_path: Path) -> None:
+    env.write_text(
+        env.read_text().replace(
+            f"results: {tmp_path / 'results'}", f"results: {tmp_path / 'atlas' / 'out'}"
+        )
+    )
+    code, out = _check(env)
+    assert code == 2 and _lines(out)["results"].startswith("FAIL")
+    assert not (tmp_path / "atlas" / "out").exists()
+
+
+def test_a_missing_results_folder_is_ok_when_its_ancestor_is_writable(
+    env: Path, tmp_path: Path
+) -> None:
+    env.write_text(
+        env.read_text().replace(
+            f"results: {tmp_path / 'results'}", f"results: {tmp_path / 'new' / 'deep'}"
+        )
+    )
+    code, out = _check(env)
+    assert code == 0, out
+    assert not (tmp_path / "new").exists()
+
+
+def test_fix_runs_only_after_yes(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv = tmp_path / "work" / "curator" / f"curator-v{VERSION}"
+    for p in sorted(venv.rglob("*"), reverse=True):
+        p.unlink() if p.is_file() else p.rmdir()
+    venv.rmdir()
+    code, out = _check(env, "--fix", input="n\n")
+    assert code == 2 and "uv venv" in out and "Run it on login.example.invalid?" in out
+    assert not (tmp_path / "uv.log").exists()
+    code, out = _check(env, "--fix", input="y\n")
+    assert code == 0, out
+    calls = (tmp_path / "uv.log").read_text().splitlines()
+    assert len(calls) == 2 and calls[0].startswith("venv")
+    assert out.count("cluster-curator:") == 2  # the failing line, then the re-check
+    assert _lines(out)["cluster-curator"].startswith("ok")
+
+
+def test_check_setup_never_calls_sbatch(env: Path, tmp_path: Path) -> None:
+    _check(env)
+    _check(env, "--fix", input="n\n")
+    assert not (tmp_path / "sbatch.log").exists()
+
+
+def test_atlas_behind_origin_dev_is_a_warning(env: Path, tmp_path: Path) -> None:
+    atlas = tmp_path / "atlas"
+    _git(atlas, "commit", "-q", "--allow-empty", "-m", "y")
+    _git(atlas, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    _git(atlas, "reset", "-q", "--hard", "HEAD~1")
+    code, out = _check(env)
+    assert code == 0, out
+    assert "1 commits behind origin/dev as last fetched; git pull" in _lines(out)["atlas"]
+
+
+def test_a_missing_site_argument_with_no_default_exits_2() -> None:
+    result = runner.invoke(app, ["check-setup"], env={"CHD_CURATOR_SITE": ""})
+    assert result.exit_code == 2 and "--site" in result.output
