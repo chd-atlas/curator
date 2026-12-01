@@ -11,8 +11,9 @@ by the current Claude models plus the owner's corrections, so it favours them; e
 An entry also carries the ``backend`` it was measured with (kind, model, settings), and the
 loader recomputes ``model_key`` from it, so the key a site computes and the key in the register
 cannot drift apart unnoticed. ``name`` is the short handle a site's ``use:`` takes; it is unique
-within a role. ``backend`` may also hold ``context_tokens`` and ``concurrency``, defaults a
-``use:`` role inherits; they sit outside ``settings`` and never enter ``model_key``.
+within a role and holds no ``:`` or ``@``, so it never reads as a ``model_key``. ``backend``
+may also hold ``context_tokens`` and ``concurrency``, defaults a ``use:`` role inherits; they sit
+outside ``settings`` and never enter ``model_key``.
 """
 
 from __future__ import annotations
@@ -93,6 +94,10 @@ def _entry(i: int, raw: object) -> Entry:
             raise RegisterError(f"{where}.{name} must be a string")
     if not texts["name"] or not texts["model_key"] or not texts["note"] or not when:
         raise RegisterError(f"{where}: name, model_key, date and note must not be empty")
+    if any(c in texts["name"] for c in ":@"):
+        raise RegisterError(
+            f"{where}.name {texts['name']!r} must not hold ':' or '@', which a model_key holds"
+        )
     if raw["verdict"] != "reference" and not (
         texts["gold"] and texts["gold_digest"] and texts["rules_digest"]
     ):
@@ -171,9 +176,14 @@ def load_register(path: Path | None = None) -> list[Entry]:
 
 
 def find_entry(role: str, ref: str, register: list[Entry]) -> Entry:
-    """The entry of ``role`` whose ``name`` or ``model_key`` is ``ref``; never another role's."""
-    for e in register:
-        if e.role == role and ref in (e.name, e.model_key):
+    """The entry of ``role`` whose ``model_key`` is ``ref``, else whose ``name`` is; never another
+    role's. A key is matched first, so a typed key can never resolve to an entry named like it."""
+    own = [e for e in register if e.role == role]
+    for e in own:
+        if e.model_key == ref:
+            return e
+    for e in own:
+        if e.name == ref:
             return e
     known = ", ".join(e.name for e in register if e.role == role) or "none"
     raise RegisterError(f"no register entry {ref!r} for role {role!r}; its entries: {known}")

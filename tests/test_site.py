@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from chd_curator.cli import app
-from chd_curator.site import TRANSPORT_KEYS, BackendSpec, SiteError, load_site, model_key
+from chd_curator.register import load_register
+from chd_curator.site import (
+    TRANSPORT_KEYS,
+    BackendSpec,
+    SiteError,
+    _use_backend,
+    load_site,
+    model_key,
+)
 
 runner = CliRunner()
 
@@ -253,18 +262,33 @@ def test_use_accepts_transport_settings_and_keeps_the_key(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    "bad",
+    ("bad", "guard"),
     [
-        {"kind": "fake"},
-        {"model": "other"},
-        {"settings": {"cores": 8}},
-        {"settings": {"max_tokens": 1}},
+        ({"kind": "fake"}, "identity key"),
+        ({"model": "other"}, "identity key"),
+        ({"settings": {"cores": 8}}, "only transport settings"),
+        ({"settings": {"max_tokens": 1}}, "only transport settings"),
     ],
 )
-def test_use_with_identity_fields_is_refused(tmp_path: Path, bad: dict[str, object]) -> None:
+def test_use_with_identity_fields_is_refused(
+    tmp_path: Path, bad: dict[str, object], guard: str
+) -> None:
+    # Each case names its own guard: the later model_key check also says "use", so a bare
+    # match on "use" passed with the settings guard deleted.
     path = _write(tmp_path, {"triage-screen": {"use": SCREEN, **bad}})
-    with pytest.raises(SiteError, match="use"):
+    with pytest.raises(SiteError, match=guard):
         load_site(path)
+
+
+def test_use_refuses_an_entry_whose_recorded_key_is_not_its_resolved_key() -> None:
+    # load_register already forces every entry's key to equal its backend's, so no site file
+    # reaches this guard; a hand-built register does.
+    register = [
+        replace(e, model_key="openai_compat:other") if e.name == SCREEN else e
+        for e in load_register()
+    ]
+    with pytest.raises(SiteError, match="resolves to"):
+        _use_backend("triage-screen", {"use": SCREEN}, register)
 
 
 def test_use_naming_no_entry_or_another_roles_entry_is_refused(tmp_path: Path) -> None:

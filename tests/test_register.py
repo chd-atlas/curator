@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,13 @@ def test_two_entries_for_one_role_and_key_are_refused(tmp_path: Path) -> None:
         "model_key: 'fake:other'",
         "gold: ''",  # a pass needs its gold
         "surprise: 1",
+        # the backend's defaults: a positive integer, never a bool, and no other key beside them
+        "backend: {kind: fake, model: x, settings: {}, context_tokens: 0}",
+        "backend: {kind: fake, model: x, settings: {}, concurrency: true}",
+        "backend: {kind: fake, model: x, settings: {}, cores: 8}",
+        # a name a site could mistake for a model_key
+        "name: 'fake:x'",
+        "name: 'x@0123456789ab'",
     ],
 )
 def test_a_malformed_register_is_refused(tmp_path: Path, mutation: str) -> None:
@@ -166,15 +174,40 @@ def test_the_failures_were_measured_under_one_rules_text() -> None:
 
 
 def test_every_entry_has_a_name_unique_within_its_role() -> None:
-    assert [(e.role, e.name) for e in load_register()] == [
-        ("triage-check", "claude-haiku-5-5"),
-        ("extract", "claude-sonnet-5-5"),
-        ("blind-read", "claude-opus-5-5"),
-        ("judge", "claude-opus-5-5"),
-        ("triage-screen", "qwen3-30b-a3b-q4km"),
-        ("triage-screen", "deepseek-v4-flash-cpu"),
-        ("triage-screen", "deepseek-v4-flash-cpu-think"),
+    """A released name never changes its key. A site's ``use: NAME`` must keep meaning the
+    model it meant when it was written, and the cluster resolves ``use:`` with its own copy of
+    the register, so pointing a released name at another key would change what an existing
+    site runs without a word. A new key gets a new name; these triples only grow."""
+    assert [(e.role, e.name, e.model_key) for e in load_register()] == [
+        ("triage-check", "claude-haiku-5-5", "claude_code:claude-haiku-5-5"),
+        ("extract", "claude-sonnet-5-5", "claude_code:claude-sonnet-5-5"),
+        ("blind-read", "claude-opus-5-5", "claude_code:claude-opus-5-5"),
+        ("judge", "claude-opus-5-5", "claude_code:claude-opus-5-5"),
+        (
+            "triage-screen",
+            "qwen3-30b-a3b-q4km",
+            "openai_compat:Qwen3-30B-A3B-Instruct-2507-Q4_K_M@7c5f79b9acd5",
+        ),
+        (
+            "triage-screen",
+            "deepseek-v4-flash-cpu",
+            "openai_compat:DeepSeek-V4-Flash-0731-MXFP4@3c272a01d12a",
+        ),
+        (
+            "triage-screen",
+            "deepseek-v4-flash-cpu-think",
+            "openai_compat:DeepSeek-V4-Flash-0731-MXFP4@cdb887cf78a0",
+        ),
     ]
+
+
+def test_find_entry_matches_a_model_key_before_a_name() -> None:
+    # Hand-built: the loader refuses a name holding ':' or '@', so a packaged register cannot
+    # carry a name equal to another entry's key. find_entry must not depend on that alone.
+    b = replace(_entry("judge", _b(model="b"), "pass"), name="b")
+    named_like_b = replace(_entry("judge", _b(model="a"), "pass"), name=b.model_key)
+    assert find_entry("judge", b.model_key, [named_like_b, b]) is b
+    assert find_entry("judge", "b", [named_like_b, b]) is b
 
 
 def test_find_entry_by_name_and_by_key_is_the_same_entry() -> None:
@@ -204,6 +237,29 @@ def test_backend_defaults_never_enter_model_key() -> None:
     for e in reg:
         assert "context_tokens" not in e.backend["settings"]
         assert "concurrency" not in e.backend["settings"]
+
+
+def test_two_entries_differing_only_in_defaults_have_one_key(tmp_path: Path) -> None:
+    def row(role: str, defaults: str) -> str:
+        return (
+            f"- {{role: {role}, name: x, model_key: 'fake:x', verdict: reference, gold: '',"
+            " gold_digest: '', rules_digest: '', date: '2026-11-26', scores: {}, note: n,"
+            f" backend: {{kind: fake, model: x, settings: {{}}{defaults}}}}}\n"
+        )
+
+    path = tmp_path / "q.yaml"
+    path.write_text(
+        "entries:\n"
+        + row("judge", "")
+        + row("extract", ", context_tokens: 7, concurrency: 3")
+        + row("blind-read", ", context_tokens: 9000, concurrency: 1"),
+        encoding="utf-8",
+    )
+    entries = load_register(path)
+    assert [e.backend.get("context_tokens") for e in entries] == [None, 7, 9000]
+    assert {e.model_key for e in entries} == {"fake:x"}
+    specs = [_b(kind="fake", model="x") for _ in range(2)]
+    assert model_key(replace(specs[0], context_tokens=7, concurrency=3)) == model_key(specs[1])
 
 
 def test_a_duplicate_name_within_a_role_is_refused(tmp_path: Path) -> None:

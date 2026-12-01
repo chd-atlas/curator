@@ -8,6 +8,7 @@ holds the benchmark's decisions and counts only (its README says where from).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from chd_curator.atlas import Digests, FindingDigests
 from chd_curator.cli import app
 from chd_curator.qualify import QualifyError, score_triage, triage_gold
 from chd_curator.register import load_register
+from chd_curator.site import BackendSpec
 from chd_curator.triage import NO_ABSTRACT, RISKY, audit_sample, read_answers, trusted_exclusions
 
 FIXTURE = Path(__file__).parent / "fixtures" / "triage-444"
@@ -322,8 +324,14 @@ def test_the_cli_prints_a_register_entry_the_loader_accepts_and_writes_nothing(
     assert (entry["role"], entry["verdict"], entry["gold"]) == ("triage-screen", "pass", "ABC1")
     assert entry["scores"]["missed"] == 0 and entry["scores"]["with_findings"] == 1
     assert entry["model_key"] == KEY and entry["rules_digest"] == RULES
-    assert entry["name"] == "m1"
-    assert entry["backend"] == {"kind": "fake", "model": "m1", "settings": {"temperature": 0}}
+    assert entry["name"] == f"m1-{KEY[-12:]}"  # the key's suffix: a think/no-think pair differ
+    assert entry["backend"] == {
+        "kind": "fake",
+        "model": "m1",
+        "settings": {"temperature": 0},
+        "context_tokens": 100,
+        "concurrency": 1,
+    }
     path = tmp_path / "register.yaml"
     path.write_text(result.output[result.output.index("entries:") :], encoding="utf-8")
     assert [e.model_key for e in load_register(path)] == [KEY]  # no transport key, no error
@@ -458,3 +466,39 @@ def test_the_proposed_entry_joins_every_check_files_model_key(tmp_path: Path) ->
     result = runner.invoke(app, _args(tmp_path, checks=[one, two]))
     assert result.exit_code == 0, result.output
     assert "with check aa-check-a, zz-check-b, audit seed" in _entry(result)["note"]
+
+
+def test_a_proposed_name_is_unique_by_key_and_never_reads_as_a_key() -> None:
+    """The name carries the key's suffix when settings make one, so a think/no-think pair (one
+    model, two settings) gets two names; ':' and '@' become '-', which the loader requires."""
+    score = qualify_mod.TriageScore(
+        with_findings=1,
+        screen_alone=1,
+        missed=[],
+        sent_to_check=0,
+        audit=0,
+        owed=[],
+        verdict="PASS",
+    )
+
+    def name(model: str, settings: dict[str, Any]) -> str:
+        spec = BackendSpec(
+            id="s",
+            kind="openai_compat",
+            model=model,
+            settings=settings,
+            context_tokens=8192,
+            concurrency=4,
+            key_env=None,
+        )
+        entry = qualify_mod.proposed_entry(
+            "ABC1", {}, score, seed="r", spec=spec, check_model_key="k", rules_digest="r"
+        )
+        assert (entry["backend"]["context_tokens"], entry["backend"]["concurrency"]) == (8192, 4)
+        return str(entry["name"])
+
+    assert name("m1", {}) == "m1"
+    assert name("m1", {"base_url": "http://example.invalid"}) == "m1"  # transport only
+    think, plain = name("m1", {"reasoning": "on"}), name("m1", {"reasoning": "off"})
+    assert think != plain and re.fullmatch(r"m1-[0-9a-f]{12}", think)
+    assert name("org/m:1@q4", {}) == "org/m-1-q4"
