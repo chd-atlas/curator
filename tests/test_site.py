@@ -276,7 +276,9 @@ def test_use_naming_no_entry_or_another_roles_entry_is_refused(tmp_path: Path) -
 
 def test_a_full_role_site_loads_as_before(tmp_path: Path) -> None:
     path = tmp_path / "site.yaml"
-    path.write_text(_example(), encoding="utf-8")
+    match = re.search(r"```yaml site-config-full\n(.*?)```", README.read_text("utf-8"), re.S)
+    assert match, "README.md has no full-role example"
+    path.write_text(match.group(1), encoding="utf-8")
     site = load_site(path)
     assert {r: model_key(b) for r, b in site.roles.items()} == {
         "triage-screen": "openai_compat:MODEL-FILE-NAME@81eb687abdab",
