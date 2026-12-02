@@ -346,6 +346,100 @@ def test_the_judge_schema_accepts_the_phase_two_files_and_refuses_a_broken_one()
     assert not validator.is_valid({"findings": answer["findings"]})
 
 
+# ---- a findings answer shows the atlas's Finding ------------------------------------------
+#
+# With only ``id`` shown for a finding, a live reader guessed ``pmid`` for ``publication``,
+# ``locator`` for ``locators`` and ``sanger_sequencing`` for a method, and all three attempts
+# were refused by check-batch (2026-12-02). The readers' and the judge's answer schemas now carry
+# the atlas's own ``Finding``, read from the checkout.
+
+FINDING_ROLES = ("extract", "blind-read", "judge")
+_REF = re.compile(r'"\$ref":"#/\$defs/([A-Za-z0-9_]+)"')
+
+
+def _atlas_literature_schema() -> dict[str, Any]:
+    path = Path(os.environ["CHD_ATLAS_ROOT"], "schemas", "gene_literature_file.schema.json")
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded
+
+
+@pytest.mark.parametrize("role", FINDING_ROLES)
+def test_a_findings_answer_shows_the_atlas_finding_and_only_what_it_reaches(role: str) -> None:
+    got = assemble(role, Path(os.environ["CHD_ATLAS_ROOT"]), INPUTS[role])
+    defs = _atlas_literature_schema()["$defs"]
+    copied = got.schema["$defs"]
+    assert got.schema["properties"]["findings"]["items"] == {"$ref": "#/$defs/Finding"}
+    assert copied["Finding"] == defs["Finding"]
+    assert {name: defs[name] for name in copied} == copied  # the atlas's own definitions
+    assert set(_REF.findall(roles.canonical(got.schema))) <= set(copied)  # every ref resolves
+    assert "Synthesis" in defs and "Synthesis" not in copied  # nothing Finding does not reach
+    Draft202012Validator.check_schema(got.schema)
+    for word in ('"publication"', '"locators"', '"syndromic"', '"targeted_sequencing"'):
+        assert word in got.system
+
+
+@pytest.mark.parametrize("batch", ["01", "02"])
+def test_the_assembled_reader_schema_takes_the_phase_two_files_and_refuses_guessed_fields(
+    batch: str,
+) -> None:
+    schema = assemble("blind-read", Path(os.environ["CHD_ATLAS_ROOT"]), READER).schema
+    validator = Draft202012Validator(schema)
+    answer = json.loads(json.dumps(_reader_answer(batch), default=str))
+    assert validator.is_valid(answer)
+    first = answer["findings"][0]
+    renamed = {k: v for k, v in first.items() if k not in ("publication", "locators")}
+    for bad in (
+        {**renamed, "pmid": first["publication"], "locator": "Abstract"},
+        {**first, "methods": ["sanger_sequencing"]},
+        {k: v for k, v in first.items() if k != "syndromic"},
+    ):
+        assert not validator.is_valid({**answer, "findings": [bad]}), bad
+
+
+def test_the_assembled_judge_schema_takes_the_phase_two_files_and_refuses_a_guessed_method() -> (
+    None
+):
+    schema = assemble("judge", Path(os.environ["CHD_ATLAS_ROOT"]), INPUTS["judge"]).schema
+    validator = Draft202012Validator(schema)
+    answer = {
+        "findings": _yaml(JUDGE / "judging" / "judge-01.findings.yaml")["findings"],
+        "decisions": _yaml(JUDGE / "judge" / "judge-01.decisions.yaml"),
+    }
+    answer = json.loads(json.dumps(answer, default=str))
+    assert validator.is_valid(answer)
+    guessed = {**answer["findings"][0], "methods": ["sanger_sequencing"]}
+    assert not validator.is_valid({**answer, "findings": [guessed]})
+
+
+@pytest.mark.parametrize("role", ["triage-screen", "triage-check"])
+def test_a_triage_answer_schema_is_left_as_packaged(role: str, tmp_path: Path) -> None:
+    root = _root_with(tmp_path, _fixture_rules())  # a checkout with no schemas/ at all
+    assert assemble(role, root, INPUTS[role]).schema == _schema("triage")
+
+
+def test_a_checkout_whose_finding_cannot_be_copied_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(RoleError, match="gene_literature_file.schema.json"):
+        assemble("extract", _root_with(tmp_path / "none", _fixture_rules()), READER)
+    defs = _atlas_literature_schema()["$defs"]
+    finding = defs["Finding"]
+    outside = {**finding, "properties": {**finding["properties"], "x": {"$ref": "other.json#/A"}}}
+    cases = {
+        r"no \$defs\.Finding": {k: v for k, v in defs.items() if k != "Finding"},
+        r"\$defs\.Carriers is referenced but not defined": {
+            k: v for k, v in defs.items() if k != "Carriers"
+        },
+        r"a \$ref outside \$defs": {**defs, "Finding": outside},
+    }
+    for n, (message, broken) in enumerate(cases.items()):
+        root = _root_with(tmp_path / str(n), _fixture_rules())
+        (root / "schemas").mkdir()
+        (root / "schemas" / "gene_literature_file.schema.json").write_text(
+            json.dumps({"$defs": broken}), encoding="utf-8"
+        )
+        with pytest.raises(RoleError, match=message):
+            assemble("judge", root, INPUTS["judge"])
+
+
 # ---- the skills point at the role files ---------------------------------------------------
 
 POINTS_AT = {
@@ -483,7 +577,9 @@ def test_the_judge_rows_load_through_the_run_loader(tmp_path: Path) -> None:
 def test_a_backfill_call_uses_the_backfill_schema_and_only_a_reader_has_one() -> None:
     new = assemble("extract", FIXTURE_ROOT, READER)
     back = assemble("extract", FIXTURE_ROOT, READER, mode="backfill")
-    assert new.schema == _schema("reader") and back.schema == _schema("reader-backfill")
+    # A backfill answer holds fields, not findings, so its schema is the packaged one.
+    assert back.schema == _schema("reader-backfill")
+    assert new.schema["properties"]["findings"]["items"] == {"$ref": "#/$defs/Finding"}
     assert new.digest != back.digest and new.rules_digest == back.rules_digest
     assert assemble("blind-read", FIXTURE_ROOT, READER, mode="backfill").schema == back.schema
     for role in ("triage-check", "triage-screen"):
@@ -531,4 +627,5 @@ def test_the_blind_reader_is_never_pointed_at_another_readers_answer() -> None:
 def test_a_backfill_judge_call_uses_the_normal_judge_schema() -> None:
     new = assemble("judge", FIXTURE_ROOT, INPUTS["judge"])
     back = assemble("judge", FIXTURE_ROOT, INPUTS["judge"], mode="backfill")
-    assert back.schema == _schema("judge") == new.schema
+    assert back.schema == new.schema  # the judge writes whole findings in both modes
+    assert back.schema["properties"]["findings"]["items"] == {"$ref": "#/$defs/Finding"}
