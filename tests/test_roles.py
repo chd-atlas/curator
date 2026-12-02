@@ -488,6 +488,19 @@ def test_a_checkout_without_the_paper_lists_is_refused_for_a_reader_only(tmp_pat
     )
     with pytest.raises(RoleError, match=r"no \$defs\.StudyType\.enum"):
         assemble("blind-read", root, READER)
+    (root / "schemas" / "publication_file.schema.json").write_text(
+        json.dumps({"$defs": {"StudyType": {"enum": []}}}), encoding="utf-8"
+    )
+    with pytest.raises(RoleError, match="StudyType.enum is not a list of strings"):
+        assemble("extract", root, READER)
+
+
+def test_an_answer_schema_without_the_parts_assemble_fills_is_refused() -> None:
+    root = Path(os.environ["CHD_ATLAS_ROOT"])
+    with pytest.raises(RoleError, match="no `findings` array"):
+        roles.finding_answer_schema({"properties": {}}, root)
+    with pytest.raises(RoleError, match="no read and excluded `papers` branches"):
+        roles.reader_paper_schema({"properties": {"papers": {"items": {"anyOf": []}}}}, root)
 
 
 # ---- the skills point at the role files ---------------------------------------------------
