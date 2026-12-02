@@ -8,6 +8,14 @@ enforce schemas still sees the contract. A role file states no rule of its own (
 10): the rules are the atlas's, and cited by heading, so that one copy is the one every
 model reads.
 
+The readers and the judge answer with whole findings, which ``check-batch`` then holds to the
+atlas's ``Finding`` schema. Their answer schema's ``findings`` items are that ``Finding``, with
+every definition it reaches, read from the same checkout as the rules
+(:func:`finding_answer_schema`), so the prompt names each field, each required one and each
+allowed value the findings file is checked against. With only ``id`` shown, a live reader
+guessed ``pmid`` for ``publication`` and ``sanger_sequencing`` for a method, and all three
+attempts were refused (2026-12-02).
+
 A role file is ``workflow/roles/<role>.md``::
 
     ---
@@ -33,6 +41,7 @@ rule text alone, so a run can say which rules a verdict was reached under.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -44,6 +53,8 @@ from typing import Any, Final
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from chd_curator.atlas import AtlasError, schema_validator
+
 ROLES: Final = ("triage-screen", "triage-check", "extract", "blind-read", "judge")
 WORKFLOW: Path = Path(__file__).resolve().parent / "workflow"
 RULES_PATH: Final = Path("curator") / "curator-rules.md"
@@ -52,6 +63,12 @@ _HEADING: Final = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
 _FENCE: Final = re.compile(r"^[ ]*(```|~~~)")
 _PLACEHOLDER: Final = re.compile(r"\{\{([a-z_]+)\}\}")
 _FRONT: Final = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.S)
+
+#: The answer schemas whose ``findings`` are whole findings, held afterwards to the atlas's
+#: ``Finding``: :func:`assemble` puts that ``Finding`` in as their items.
+FINDING_ANSWERS: Final = frozenset({"reader", "judge"})
+LITERATURE_SCHEMA: Final = "gene_literature_file"
+_DEFS: Final = "#/$defs/"
 
 
 class RoleError(Exception):
@@ -152,6 +169,59 @@ def _read_schema(name: str) -> dict[str, Any]:
     return loaded
 
 
+def _refs(node: Any, where: str) -> set[str]:
+    """The ``$defs`` names the ``$ref``s in ``node`` point at. A reference that does not point
+    into ``$defs`` is refused: copied into an answer schema it would resolve to nothing."""
+    if isinstance(node, list):
+        return set().union(*(_refs(item, where) for item in node))
+    if not isinstance(node, dict):
+        return set()
+    found: set[str] = set()
+    for key, value in node.items():
+        if key == "$ref":
+            if not (isinstance(value, str) and value.startswith(_DEFS)):
+                raise RoleError(f"{where}: a $ref outside $defs: {value!r}")
+            found.add(value[len(_DEFS) :])
+        else:
+            found |= _refs(value, where)
+    return found
+
+
+def finding_answer_schema(schema: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """``schema`` with its ``findings`` items replaced by the atlas's ``Finding``.
+
+    ``Finding`` and every definition it reaches are copied from ``root``'s exported
+    ``schemas/gene_literature_file.schema.json`` into the answer schema's ``$defs``; nothing
+    else of that file is. A checkout without that file, a file without ``$defs.Finding``, or a
+    reference that leaves ``$defs`` or names no definition raises :class:`RoleError`.
+    """
+    where = str(root / "schemas" / f"{LITERATURE_SCHEMA}.schema.json")
+    try:
+        literature = schema_validator(root, LITERATURE_SCHEMA).schema
+    except AtlasError as error:
+        raise RoleError(str(error)) from error
+    defs = literature.get("$defs") if isinstance(literature, dict) else None
+    if not isinstance(defs, dict) or "Finding" not in defs:
+        raise RoleError(f"{where}: no $defs.Finding")
+    reached: set[str] = set()
+    todo = ["Finding"]
+    while todo:
+        name = todo.pop()
+        if name in reached:
+            continue
+        if name not in defs:
+            raise RoleError(f"{where}: $defs.{name} is referenced but not defined")
+        reached.add(name)
+        todo.extend(_refs(defs[name], where))
+    out = copy.deepcopy(dict(schema))
+    findings = out.get("properties", {}).get("findings")
+    if not (isinstance(findings, dict) and findings.get("type") == "array"):
+        raise RoleError("the answer schema has no `findings` array to give the Finding to")
+    findings["items"] = {"$ref": f"{_DEFS}Finding"}
+    out["$defs"] = {name: copy.deepcopy(defs[name]) for name in sorted(reached)}
+    return out
+
+
 def _fill(template: str, inputs: Mapping[str, str], role: str) -> str:
     wanted = set(_PLACEHOLDER.findall(template))
     missing, extra = sorted(wanted - set(inputs)), sorted(set(inputs) - wanted)
@@ -175,6 +245,8 @@ def assemble(role: str, root: Path, inputs: Mapping[str, str], mode: str = "new"
         sections = [section(rules, cite) for cite in cites]
     except RoleError as error:
         raise RoleError(f"{role}: {error}") from error
+    if schema_name in FINDING_ANSWERS:
+        schema = finding_answer_schema(schema, root)
     user = _fill(template, inputs, role)
     blocks = [
         f"--- rules: {cite} ---\n{text}\n--- end rules: {cite} ---"
