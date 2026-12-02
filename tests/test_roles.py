@@ -440,6 +440,69 @@ def test_a_checkout_whose_finding_cannot_be_copied_is_refused(tmp_path: Path) ->
             assemble("judge", root, INPUTS["judge"])
 
 
+# ---- a reader's papers are held to the atlas's study types and exclusion reasons ---------
+#
+# Left a free string, a live reader wrote the finding design ``cohort_screen`` as a paper's
+# study type, and merge stopped the run (TBX20, 2026-12-02).
+
+
+def _atlas_enum(schema_name: str, definition: str) -> list[str]:
+    path = Path(os.environ["CHD_ATLAS_ROOT"], "schemas", f"{schema_name}.schema.json")
+    values: list[str] = json.loads(path.read_text(encoding="utf-8"))["$defs"][definition]["enum"]
+    return values
+
+
+@pytest.mark.parametrize("role", ["extract", "blind-read"])
+def test_a_reader_answer_holds_papers_to_the_atlas_study_types_and_reasons(role: str) -> None:
+    got = assemble(role, Path(os.environ["CHD_ATLAS_ROOT"]), READER)
+    study_types = _atlas_enum("publication_file", "StudyType")
+    reasons = _atlas_enum("gene_literature_file", "ExclusionReason")
+    assert "cohort_screen" not in study_types
+    read, excluded = got.schema["properties"]["papers"]["items"]["anyOf"]
+    assert read["properties"]["study_type"] == {"enum": [*study_types, None]}
+    assert excluded["properties"]["exclude"]["properties"]["reason"] == {"enum": reasons}
+    validator = Draft202012Validator(got.schema)
+    answer: dict[str, Any] = {"findings": [], "evidence": {}, "report": ""}
+    good = {"pmid": "PMID:91000001", "study_type": study_types[0], "reading": "r"}
+    gone = {"pmid": "PMID:91000001", "exclude": {"reason": reasons[0], "note": "n"}}
+    for paper in (good, {**good, "study_type": None}, gone):
+        assert validator.is_valid({**answer, "papers": [paper]}), paper
+    for paper in (
+        {**good, "study_type": "cohort_screen"},  # a finding design, as the live reader wrote
+        {**gone, "exclude": {"reason": "not_a_reason", "note": "n"}},
+    ):
+        assert not validator.is_valid({**answer, "papers": [paper]}), paper
+    assert '"cohort_sequencing"' in got.system and '"no_finding_in_gene"' in got.system
+
+
+def test_a_checkout_without_the_paper_lists_is_refused_for_a_reader_only(tmp_path: Path) -> None:
+    root = _root_with(tmp_path, _fixture_rules())
+    (root / "schemas").mkdir()
+    atlas_schemas = Path(os.environ["CHD_ATLAS_ROOT"], "schemas")
+    shutil.copy(atlas_schemas / "gene_literature_file.schema.json", root / "schemas")
+    with pytest.raises(RoleError, match=r"publication_file\.schema\.json"):
+        assemble("extract", root, READER)
+    assemble("judge", root, INPUTS["judge"])  # the judge writes no papers
+    (root / "schemas" / "publication_file.schema.json").write_text(
+        json.dumps({"$defs": {}}), encoding="utf-8"
+    )
+    with pytest.raises(RoleError, match=r"no \$defs\.StudyType\.enum"):
+        assemble("blind-read", root, READER)
+    (root / "schemas" / "publication_file.schema.json").write_text(
+        json.dumps({"$defs": {"StudyType": {"enum": []}}}), encoding="utf-8"
+    )
+    with pytest.raises(RoleError, match="StudyType.enum is not a list of strings"):
+        assemble("extract", root, READER)
+
+
+def test_an_answer_schema_without_the_parts_assemble_fills_is_refused() -> None:
+    root = Path(os.environ["CHD_ATLAS_ROOT"])
+    with pytest.raises(RoleError, match="no `findings` array"):
+        roles.finding_answer_schema({"properties": {}}, root)
+    with pytest.raises(RoleError, match="no read and excluded `papers` branches"):
+        roles.reader_paper_schema({"properties": {"papers": {"items": {"anyOf": []}}}}, root)
+
+
 # ---- the skills point at the role files ---------------------------------------------------
 
 POINTS_AT = {

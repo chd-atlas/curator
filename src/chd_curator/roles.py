@@ -14,7 +14,11 @@ every definition it reaches, read from the same checkout as the rules
 (:func:`finding_answer_schema`), so the prompt names each field, each required one and each
 allowed value the findings file is checked against. With only ``id`` shown, a live reader
 guessed ``pmid`` for ``publication`` and ``sanger_sequencing`` for a method, and all three
-attempts were refused (2026-12-02).
+attempts were refused (2026-12-02). The reader's ``papers`` are held the same way to the two
+lists ``merge`` checks them against (:func:`reader_paper_schema`): a paper's ``study_type`` to
+the atlas's ``StudyType``, an excluded paper's ``reason`` to its ``ExclusionReason``. Left a
+free string, a live reader wrote the finding design ``cohort_screen`` as a study type and
+``merge`` stopped the run (2026-12-02).
 
 A role file is ``workflow/roles/<role>.md``::
 
@@ -67,7 +71,11 @@ _FRONT: Final = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.S)
 #: The answer schemas whose ``findings`` are whole findings, held afterwards to the atlas's
 #: ``Finding``: :func:`assemble` puts that ``Finding`` in as their items.
 FINDING_ANSWERS: Final = frozenset({"reader", "judge"})
+#: The answer schema whose ``papers`` ``merge`` holds to the atlas's study types and exclusion
+#: reasons: :func:`assemble` gives it those lists.
+PAPER_ANSWERS: Final = frozenset({"reader"})
 LITERATURE_SCHEMA: Final = "gene_literature_file"
+PUBLICATION_SCHEMA: Final = "publication_file"
 _DEFS: Final = "#/$defs/"
 
 
@@ -222,6 +230,46 @@ def finding_answer_schema(schema: Mapping[str, Any], root: Path) -> dict[str, An
     return out
 
 
+def _atlas_enum(root: Path, schema_name: str, definition: str) -> list[str]:
+    """The values of ``$defs.<definition>.enum`` in ``root``'s exported ``<schema_name>`` schema."""
+    where = str(root / "schemas" / f"{schema_name}.schema.json")
+    try:
+        schema: Any = schema_validator(root, schema_name).schema
+    except AtlasError as error:
+        raise RoleError(str(error)) from error
+    try:
+        values = schema["$defs"][definition]["enum"]
+    except (KeyError, TypeError) as error:
+        raise RoleError(f"{where}: no $defs.{definition}.enum") from error
+    if not (isinstance(values, list) and values and all(isinstance(v, str) for v in values)):
+        raise RoleError(f"{where}: $defs.{definition}.enum is not a list of strings")
+    return list(values)
+
+
+def reader_paper_schema(schema: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """``schema`` with its ``papers`` held to the lists ``merge`` checks them against.
+
+    A read paper's ``study_type`` becomes one of ``publication_file``'s ``StudyType`` or null,
+    and an excluded paper's ``reason`` one of ``gene_literature_file``'s ``ExclusionReason``,
+    both read from ``root``'s exported schemas. A checkout without either list, or an answer
+    schema without the two ``papers`` branches, raises :class:`RoleError`.
+    """
+    study_types = _atlas_enum(root, PUBLICATION_SCHEMA, "StudyType")
+    reasons = _atlas_enum(root, LITERATURE_SCHEMA, "ExclusionReason")
+    out = copy.deepcopy(dict(schema))
+    papers = out.get("properties", {}).get("papers", {})
+    items = papers.get("items") if isinstance(papers, dict) else None
+    branches = items.get("anyOf") if isinstance(items, dict) else None
+    branches = branches if isinstance(branches, list) else []
+    read = [b for b in branches if isinstance(b, dict) and "study_type" in b.get("properties", {})]
+    excluded = [b for b in branches if isinstance(b, dict) and "exclude" in b.get("properties", {})]
+    if len(read) != 1 or len(excluded) != 1:
+        raise RoleError("the answer schema has no read and excluded `papers` branches")
+    read[0]["properties"]["study_type"] = {"enum": [*study_types, None]}
+    excluded[0]["properties"]["exclude"]["properties"]["reason"] = {"enum": reasons}
+    return out
+
+
 def _fill(template: str, inputs: Mapping[str, str], role: str) -> str:
     wanted = set(_PLACEHOLDER.findall(template))
     missing, extra = sorted(wanted - set(inputs)), sorted(set(inputs) - wanted)
@@ -247,6 +295,8 @@ def assemble(role: str, root: Path, inputs: Mapping[str, str], mode: str = "new"
         raise RoleError(f"{role}: {error}") from error
     if schema_name in FINDING_ANSWERS:
         schema = finding_answer_schema(schema, root)
+    if schema_name in PAPER_ANSWERS:
+        schema = reader_paper_schema(schema, root)
     user = _fill(template, inputs, role)
     blocks = [
         f"--- rules: {cite} ---\n{text}\n--- end rules: {cite} ---"
