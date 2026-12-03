@@ -22,14 +22,17 @@
 #
 # Every check runs before anything starts, and a check that fails starts nothing:
 #   exit 2  no ENV_FILE, a relative one, or one that cannot be read; a setting missing or empty;
-#           a variable SINGULARITYENV_* or APPTAINERENV_* set (--cleanenv would pass it on); the
-#           socket's folder missing, not the running user's or not mode 700; something at SOCKET
-#           that is not a socket; the entry's flags refused (`python -m chd_curator.service
-#           flags`, run in the image: an unknown entry, a weight file that differs from its pins,
-#           ...), or a flags step that failed whatever it printed, or printed nothing
+#           a variable SINGULARITYENV_* or APPTAINERENV_* set (--cleanenv would pass it on); a
+#           tool missing (curl, singularity, sha256sum, stat; taskset with CPUS, numactl with
+#           NUMACTL); the socket's folder missing, not the running user's or not mode 700;
+#           something at SOCKET that is not a socket; a curl that cannot run the check (exit 2,
+#           4, 126 or 127: too old for --unix-socket, say); the entry's flags refused (`python
+#           -m chd_curator.service flags`, run in the image: an unknown entry, a weight file
+#           that differs from its pins, ...), or a flags step that failed whatever it printed,
+#           or printed nothing. The unit does not restart after exit 2.
 #   exit 1  the image cannot be read, or its sha256 is not IMAGE_SHA256; a server answers on
 #           SOCKET (any HTTP reply to /health, 503 while loading included); something there
-#           accepted the connection and did not answer
+#           accepts a connection and gives no HTTP answer
 # A socket file nobody listens on (connection refused: a crashed server's) is removed. Then the
 # script replaces itself with the server (exec), so the unit's main process is llama-server,
 # started with the entry's flags exactly: threads, slots and context from the entry, never from
@@ -65,6 +68,14 @@ for name in $(compgen -e); do
       ;;
   esac
 done
+# Every tool it may need, before anything runs: curl runs only once a socket file is left behind
+# (after a crash), and taskset and numactl only when CPUS or NUMACTL asks for them.
+tools=(curl singularity sha256sum stat)
+[[ -z "${CPUS:-}" ]] || tools+=(taskset)
+[[ -z "${NUMACTL:-}" ]] || tools+=(numactl)
+for tool in "${tools[@]}"; do
+  command -v "$tool" > /dev/null || die 2 "$tool is not on PATH"
+done
 
 sum="$(sha256sum -- "$IMAGE")" || die 1 "cannot read the image $IMAGE"
 sum="${sum%% *}"
@@ -90,8 +101,12 @@ if [[ -e "$SOCKET" || -L "$SOCKET" ]]; then
       rm -f -- "$SOCKET" || die 2 "cannot remove $SOCKET, which nobody listens on"
       echo "serve-model.sh: removed $SOCKET, which nobody listens on" >&2
       ;;
+    2 | 4 | 126 | 127)
+      die 2 "curl could not check $SOCKET (curl exit $rc): it needs --unix-socket" \
+        "(curl 7.40 or newer, built with it)"
+      ;;
     *)
-      die 1 "something accepted a connection on $SOCKET and did not answer" \
+      die 1 "something accepted a connection on $SOCKET and gave no HTTP answer" \
         "(curl exit $rc); it is not replaced"
       ;;
   esac

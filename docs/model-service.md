@@ -204,7 +204,7 @@ NUMACTL="<numactl options>"
 | Variable | Meaning |
 |---|---|
 | `MODEL_ROLE`, `MODEL_ENTRY` | The register entry the server runs: its role and its name. |
-| `WEIGHTS_DIR` | The folder holding the entry's weight files; the only folder bound into the image. |
+| `WEIGHTS_DIR` | The folder holding the entry's weight files; the one folder the launcher binds into the image (beside singularity's defaults). |
 | `IMAGE` | The curator-llama image file. |
 | `IMAGE_SHA256` | The image file's sha256, as `sha256sum` prints it. Take it again after every pull. |
 | `SOCKET` | The server's socket. Its folder must be the account's and mode 700. It must be in the account's home, which singularity binds into the image by default. Every member's key line names this path. |
@@ -218,18 +218,21 @@ The server's flags all come from the entry: `-t` its `cores`, `-np` its `slots`,
 `context_per_slot`, its `server_args`, then `--host` the socket, `--alias` its model key,
 `--no-webui` and `--no-slots`; nothing is taken from the node.
 
-Before anything starts, the launcher refuses (exit 2) a settings file not given as an absolute
-path (the unit gives one), a missing setting, a socket folder that is not the account's or not
-mode 700, a file at the socket's path that is not a socket, and an entry whose flags
-`python -m chd_curator.service` refuses (a weight file whose size or sha256 differs from its pin,
-read in full at every start: about 155 GB for run 3's entry); a flags step that fails is refused
-whatever it printed. It refuses (exit 1) an image whose sha256 differs and a socket on which
-something answers (a server still loading included): a second server would load the model a
-second time beside the first. A socket file nobody listens on (a crashed server's) is removed.
-Then it replaces itself with `llama-server`, run with `singularity exec --cleanenv`, which passes
-the server none of the account's environment (llama.cpp reads `LLAMA_ARG_*` variables as flags)
-except variables named `SINGULARITYENV_…` (or `APPTAINERENV_…`); the launcher refuses (exit 2) to
-start while one is set.
+Before anything starts, the launcher refuses with exit 2, a configuration error: a settings file
+not given as an absolute path (the unit gives one), a missing setting, a tool it needs missing from
+`PATH` (`curl`, `singularity`, `sha256sum`, `stat`; `taskset` with `CPUS`, `numactl` with
+`NUMACTL`), a socket folder that is not the account's or not mode 700, a file at the socket's path
+that is not a socket, a curl that cannot run the socket check (too old for `--unix-socket`, say),
+and an entry whose flags `python -m chd_curator.service` refuses (a weight file whose size or
+sha256 differs from its pin, read in full at every start: about 155 GB for run 3's entry); a flags
+step that fails is refused whatever it printed. It refuses with exit 1 an image that cannot be read
+(a share not yet mounted, say) or whose sha256 differs, a socket on which something answers (a
+server still loading included), and a socket on which something accepts a connection and gives no
+HTTP answer: a second server would load the model a second time beside the first. Only a socket file
+nobody listens on (the connection is refused: a crashed server's) is removed. Then it replaces
+itself with `llama-server`, run with `singularity exec --cleanenv`, which passes the server none of
+the account's environment (llama.cpp reads `LLAMA_ARG_*` variables as flags) except variables named
+`SINGULARITYENV_…` (or `APPTAINERENV_…`); the launcher refuses (exit 2) to start while one is set.
 
 ### The unit
 
@@ -248,9 +251,19 @@ manager starts). `status` says whether it runs and shows the last lines of its l
 `journalctl --user -u model-service` shows the whole log (`-f` follows it): the launcher's refusals
 and the server's own output. `systemctl --user stop model-service` stops it;
 `systemctl --user restart model-service` runs it again after `service.env`, the image or the
-weights changed. With `Restart=on-failure` and `RestartSec=60`, systemd runs the launcher again a
-minute after the server fails or is killed, or after a refusal (a share not yet mounted, say), so a
-refusal repeats in the log every minute until it is fixed; a `stop` is not restarted.
+weights changed. The unit has `Restart=on-failure`, `RestartSec=60` and
+`RestartPreventExitStatus=2` (systemd.service(5)):
+
+- an exit-2 refusal (a configuration error, a weights mismatch among them) stops the service until
+  the operator fixes the cause and runs `systemctl --user restart model-service`;
+- an exit-1 refusal (an image that cannot be read while the share is not mounted, a server already
+  on the socket) is retried a minute later, so it repeats in the log every minute until its cause
+  is gone;
+- a server that exits with any status but 0 or 2, or is killed by SIGKILL (the OOM killer, say),
+  is started again a minute later;
+- a server stopped by SIGTERM, SIGINT, SIGHUP or SIGPIPE (a plain `kill <pid>` sends SIGTERM) is
+  not: systemd counts those signals, like status 0, as a clean exit. How llama-server itself ends
+  on SIGTERM has not been measured. A `stop` is never restarted.
 
 ### Adding a member
 

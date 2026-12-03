@@ -1,7 +1,8 @@
 # The group's model service, a systemd user unit of the service account (linger on):
 # serve-model.sh checks the settings in service.env, then runs one register entry's llama-server
 # on a Unix socket. Install it as ~/.config/systemd/user/model-service.service; see
-# docs/model-service.md. %h is the account's home folder.
+# docs/model-service.md. %h is the account's home folder. Exit 2 is the launcher's configuration
+# refusal and waits for the operator; a crash, a kill by SIGKILL and exit 1 restart.
 
 [Unit]
 Description=Model service: one register entry's llama-server on a Unix socket
@@ -11,6 +12,7 @@ Documentation=https://github.com/chd-atlas/curator/blob/dev/docs/model-service.m
 ExecStart=%h/model-service/serve-model.sh %h/model-service/service.env
 Restart=on-failure
 RestartSec=60
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=default.target

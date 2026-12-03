@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -370,6 +371,83 @@ def test_a_file_that_is_not_a_socket_is_refused_and_kept(kit: Kit) -> None:
     assert not kit.log.exists()
 
 
+def test_a_socket_that_accepts_and_does_not_answer_is_kept(kit: Kit) -> None:
+    """Something holds the socket: it accepts each connection and closes it without a reply (curl
+    exits 52, or 55/56 by timing). Only a refused connection proves a socket dead, so this one is
+    kept and nothing starts beside it."""
+    stop = threading.Event()
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(kit.sock))
+        listener.listen(8)
+        listener.settimeout(0.1)
+
+        def close_each() -> None:
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+                conn.close()
+
+        thread = threading.Thread(target=close_each, daemon=True)
+        thread.start()
+        inode = kit.sock.stat().st_ino
+        try:
+            done = _run(kit)
+        finally:
+            stop.set()
+            thread.join(5)
+    assert done.returncode == 1, done.stderr
+    assert f"something accepted a connection on {kit.sock} and gave no HTTP answer" in done.stderr
+    assert kit.sock.stat().st_ino == inode
+    assert not kit.log.exists() and not kit.pidfile.exists()
+
+
+@pytest.mark.parametrize("code", [2, 4, 126, 127])
+def test_a_curl_that_cannot_run_the_check_is_a_refusal_naming_curl(kit: Kit, code: int) -> None:
+    """A curl too old for ``--unix-socket`` exits 2 (one built without it, 4; one that cannot be
+    run, 126 or 127): the check did not run, which must not read as a finding about the socket."""
+    fake = kit.tmp / "bin" / "curl"
+    fake.write_text(f"#!/bin/sh\nexit {code}\n")
+    fake.chmod(0o755)
+    with socket.socket(socket.AF_UNIX) as dead:
+        dead.bind(str(kit.sock))
+    done = _run(kit)
+    assert done.returncode == 2, done.stderr
+    assert f"curl could not check {kit.sock} (curl exit {code})" in done.stderr
+    assert kit.sock.is_socket() and not kit.log.exists() and not kit.pidfile.exists()
+
+
+@pytest.mark.parametrize(
+    ("missing", "setting"),
+    [("curl", {}), ("singularity", {}), ("sha256sum", {}), ("stat", {}),
+     ("taskset", {"CPUS": "0"}), ("numactl", {"NUMACTL": "--localalloc"})],
+)  # fmt: skip
+def test_a_missing_tool_starts_nothing(kit: Kit, missing: str, setting: dict[str, str]) -> None:
+    """Every tool the launcher may need is checked before anything starts: curl runs only once a
+    socket file is left behind (after a crash), so without the check its absence would surface
+    then, and taskset or numactl only when CPUS or NUMACTL asks for them. PATH holds only the
+    tools the launcher uses, less the missing one."""
+    tools = kit.tmp / "tools"
+    tools.mkdir()
+    for name in ("curl", "sha256sum", "stat", "taskset", "dirname", "id", "rm", "mktemp"):
+        if name != missing:
+            found = shutil.which(name)
+            assert found, name
+            (tools / name).symlink_to(found)
+    bindir = kit.tmp / "bin"
+    if missing == "singularity":
+        (bindir / "singularity").unlink()
+    kit.env["PATH"] = f"{bindir}{os.pathsep}{tools}"
+    _write_env(kit, **setting)
+    done = _run(kit)
+    assert done.returncode == 2, done.stderr
+    assert f"{missing} is not on PATH" in done.stderr
+    assert not kit.log.exists() and not kit.pidfile.exists()
+
+
 def test_a_stale_socket_is_removed_and_the_server_starts(kit: Kit) -> None:
     with socket.socket(socket.AF_UNIX) as dead:
         dead.bind(str(kit.sock))  # bound, never listened, closed: a crashed server's leftover
@@ -424,6 +502,9 @@ def test_the_unit_runs_the_launcher_and_restarts_on_failure() -> None:
     service = unit["Service"]
     assert service["ExecStart"] == "%h/model-service/serve-model.sh %h/model-service/service.env"
     assert (service["Restart"], service["RestartSec"]) == ("on-failure", "60")
+    # Exit 2 is the launcher's configuration refusal (a weights mismatch among them, which would
+    # read ~155 GB again every minute): it waits for the operator. Crashes and exit 1 restart.
+    assert service["RestartPreventExitStatus"] == "2"
     assert unit["Install"]["WantedBy"] == "default.target"
     assert {"serve-model.sh", "model-service.service"} <= set(JOB_SCRIPTS)
 
