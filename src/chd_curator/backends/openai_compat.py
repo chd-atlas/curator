@@ -28,6 +28,7 @@ from chd_curator.backends.base import (
     fetch_json,
     int_usage,
     now,
+    shown,
     timeout_of,
     urllib_get,
     urllib_post,
@@ -73,9 +74,10 @@ class OpenAICompat:
         props = fetch_json(self._get, url, headers, wait, secret, f"{self.spec.id}: {url}")
         problems = server_identity.identity_problems(props, self.spec)
         if problems:
+            # each problem may echo a value the server sent: scrubbed and capped, one by one
             raise BackendError(
                 f"{self.spec.id}: the server at {url} is not {model_key(self.spec)}: "
-                + "; ".join(problems)
+                + "; ".join(shown(problem, secret) for problem in problems)
             )
 
     def _key(self) -> str | None:

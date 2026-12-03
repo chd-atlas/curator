@@ -118,6 +118,12 @@ def scrub(text: str, secret: str | None) -> str:
     return text
 
 
+def shown(text: str, secret: str | None) -> str:
+    """Text a server sent, fit for a message: the key removed first, then cut to 300 characters
+    (cutting first could leave part of the key)."""
+    return scrub(text, secret)[:_ERROR_CHARS]
+
+
 def call(
     post: Post,
     url: str,
@@ -178,7 +184,7 @@ def _message(raw: bytes, secret: str | None) -> str:
             text = err
     except ValueError:
         pass
-    return scrub(text, secret)[:_ERROR_CHARS]
+    return shown(text, secret)
 
 
 def token_count(usage: Mapping[str, Any]) -> int:

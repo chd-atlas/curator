@@ -226,6 +226,17 @@ def test_a_mismatch_names_the_alias_and_the_key() -> None:
     )
 
 
+def test_a_mismatch_echoes_server_text_scrubbed_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that reflects the bearer token into a field: the refusal names no token, and
+    each problem holds at most 300 characters, as every other server text in a message."""
+    monkeypatch.setenv("K", KEY)
+    served = ok({**GOOD, "model_alias": f"Bearer {KEY} " + "x" * 5000})
+    with pytest.raises(BackendError) as info:
+        OpenAICompat(run3_spec(key_env="K"), get=FakeGet(served)).preflight()
+    head = f"run3: the server at http://127.0.0.1:9/props is not {RUN3.model_key}: "
+    assert str(info.value) == head + ("model_alias is 'Bearer [redacted] " + "x" * 5000)[:300]
+
+
 def test_the_token_is_sent_when_one_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """And none when none is set; the wait is the role's own timeout, at most 30 s."""
     monkeypatch.setenv("K", KEY)

@@ -12,7 +12,9 @@ or 5xx (503 while its model loads), is ``AskOutage`` (exit 75, an outage, not a 
 error). A run whose error rows are all of the kind whose transient errors outlasted the backoff
 (``AskSummary.transient_failed`` equals ``failed``) exits 75 at the command, else 1. A refused
 credential (HTTP 401 or 403, ``ConfigurationError``) stops the run: no further call, the answers
-file written with an error row for every request not asked, then ``AskStopped`` (exit 2).
+file written with an error row for every request not asked, then ``AskStopped`` (exit 2); one
+refused at the llama.cpp preflight, before any request, writes nothing (``AskUsageError``,
+exit 2).
 
 * **Cache.** ``<cache>/<role>/<sha256(model_key NUL input digest)>.json``, so a changed model
   or setting misses it. Only a validated answer is stored. A stored answer is validated again
