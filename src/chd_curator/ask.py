@@ -578,7 +578,8 @@ def _preflight(spec: BackendSpec, backend: Backend) -> None:
     unset or empty ``key_env`` variable (named, never its value), an anthropic backend with no
     ``key_env``, and the backend's own ``preflight`` (``claude_code``: a cluster job variable,
     or ``claude --version`` failing; ``replay``: no ``settings.dir``; ``openai_compat`` with a
-    llama.cpp engine: a server whose ``/props`` is not the role's ``model_key``)."""
+    llama.cpp engine: a server whose ``/props`` does not report what the role's ``model_key``
+    records)."""
     if spec.key_env is not None and not os.environ.get(spec.key_env):
         raise AskUsageError(f"{spec.id}: environment variable {spec.key_env} is not set")
     if spec.kind == "anthropic" and spec.key_env is None:

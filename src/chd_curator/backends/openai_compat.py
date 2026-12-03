@@ -4,8 +4,9 @@ Temperature 0 and seed 0. ``response_format`` is sent only when ``settings.json_
 and the request carries a schema. ``settings.max_tokens``, when set, caps the request's own.
 
 For a role whose ``settings.engine.name`` is ``llama.cpp``, ``preflight`` (which ``ask`` runs
-before its first request) reads the server's ``/props`` and refuses a server that is not running
-the role's ``model_key`` (``server_identity``); for any other role it does nothing.
+before its first request) reads the server's ``/props`` and refuses a server whose ``/props``
+does not report what the role's ``model_key`` records (``server_identity``); for any other role it
+does nothing.
 """
 
 from __future__ import annotations
@@ -57,8 +58,9 @@ class OpenAICompat:
 
     def preflight(self) -> None:
         """For a llama.cpp role, GET the server's ``/props`` and raise ``BackendError`` naming
-        every way it differs from the role's ``model_key``; the errors of ``fetch_json`` pass
-        through (a server still loading answers 503: ``TransientError``, an outage)."""
+        every way it differs from what the role's ``model_key`` records; ``fetch_json``'s
+        errors pass through (a server still loading answers 503: ``TransientError``, an
+        outage)."""
         if not server_identity.is_llama_cpp(self.spec):
             return
         try:

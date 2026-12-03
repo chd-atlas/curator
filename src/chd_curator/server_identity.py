@@ -1,9 +1,12 @@
 """Is this llama.cpp server running the configuration the role's ``model_key`` records?
 
-``openai_compat`` stamps every answer with the role's ``model_key``, a hash of its settings,
-but sends only a model name, so any server at ``base_url`` would answer under that key.
-Before a run's first request, ``OpenAICompat.preflight`` reads the server's ``GET /props``
-(a llama.cpp endpoint) and refuses to send anything when ``identity_problems`` finds one.
+``ask`` records every answer under the role's ``model_key`` (kind, model and a hash of the
+settings that are not transport), but an ``openai_compat`` request does not carry the settings a
+server runs with (slots, context, ``server_args``, weights, engine), so any server at
+``base_url`` would answer under that key. For a role whose ``settings.engine.name`` is
+``llama.cpp``, ``OpenAICompat.preflight`` reads the server's ``GET /props`` (a llama.cpp
+endpoint) before a run's first request, and ``ask`` sends nothing when ``identity_problems``
+finds a problem.
 
 What llama-server b12246's ``/props`` reports (read from its source when this check was
 designed), and what each field is held to:
@@ -13,10 +16,12 @@ designed), and what each field is held to:
 - ``total_slots`` (``-np``) must be ``settings.slots``;
   ``default_generation_settings.n_ctx`` (``-c`` ÷ ``-np``) must be ``settings.context_per_slot``.
 - ``build_info`` is ``b<build number>-<short commit>``. The published image is built from a
-  shallow clone, whose build number is not the release's (probably ``b1``), so only the commit
-  is checked: ``settings.engine.commit`` must start with it, and it must be 7 to 40 hex digits.
+  shallow clone, so its build number is probably not the release's (likely ``b1``), and only
+  the short commit is checked: it must be 7 to 40 lowercase hex digits and a prefix of
+  ``settings.engine.commit``.
 - ``model_path`` (``-m``): its file name must end with the first pinned weight file's name
-  after its leading ``…`` (the register does not record the repository's prefix).
+  after its leading ``…`` (a pinned name may start with ``…`` in place of the file name's
+  first part, which the register does not record).
 
 Contracts refuse, never default: a field missing or of the wrong type is a problem, and so is
 a role setting the check needs and cannot read (it is reported as the role's, not compared
