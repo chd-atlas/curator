@@ -2178,15 +2178,21 @@ def integrate_command(
 @app.command("job-script")
 def job_script_command(
     name: str = typer.Argument(
-        ..., help="serve-and-ask.sh, llama-build.sbatch or cluster-ask.sbatch."
+        ...,
+        help=(
+            "serve-and-ask.sh, llama-build.sbatch, cluster-ask.sbatch, model-relay.py or "
+            "model-tunnel.py."
+        ),
     ),
 ) -> None:
     """Print the absolute path of a packaged job script.
 
-    The scripts run a local model beside `ask` inside one task or one cluster job. They ship as
-    package data; run one as `bash "$(chd-curator job-script serve-and-ask.sh)" ...` so nothing
-    depends on its executable bit. An unknown name exits 2 and lists the three. Writes nothing,
-    and no approval.
+    The first three run a local model beside `ask` inside one task or one cluster job;
+    `model-relay.py` and `model-tunnel.py` are the two ends of the group's model service (the
+    node's forced command and a member's local port; docs/model-service.md). They ship as package
+    data; run one as `bash "$(chd-curator job-script serve-and-ask.sh)" ...` or
+    `python3 "$(chd-curator job-script model-tunnel.py)" ...` so nothing depends on its executable
+    bit. An unknown name exits 2 and lists them all. Writes nothing, and no approval.
     """
     try:
         typer.echo(str(jobs_module.job_script_path(name)))

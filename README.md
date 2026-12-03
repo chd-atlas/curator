@@ -1041,7 +1041,7 @@ when it does not).
 
 A site that answers `triage-screen` with a local llama.cpp server runs it inside one task or one
 cluster job; `chd-curator job-script <name>` prints the path of a packaged script (an unknown name
-exits 2 and lists the three), and each is run as `bash <path>`:
+exits 2 and lists them all); the three below are each run as `bash <path>`:
 
 ```bash
 script="$(chd-curator job-script serve-and-ask.sh)"
@@ -1062,6 +1062,11 @@ internet from a clone made beforehand; `cluster-ask.sbatch` wraps `serve-and-ask
 job. Each script's header lists the environment variables it reads. No script names a partition,
 account or path: those come from `sbatch` options and the environment. `chd-curator job-script` writes
 nothing and no approval.
+
+The group's model service runs the screen's model on one node for everyone, and is reached through
+two more packaged scripts run with `python3`: `model-relay.py`, the forced command of a member's
+ssh key on the node, and `model-tunnel.py`, a local port on the member's machine whose every
+connection is one `ssh -T` session. [docs/model-service.md](docs/model-service.md) says how to use it.
 
 ### Reporting a run
 

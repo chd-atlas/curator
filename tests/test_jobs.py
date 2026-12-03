@@ -335,19 +335,21 @@ def test_job_script_prints_the_path_of_each_packaged_script_and_refuses_others()
     assert set(JOB_SCRIPTS) == {p.name for p in JOBS.iterdir()}
 
 
-@pytest.mark.parametrize("name", JOB_SCRIPTS)
+@pytest.mark.parametrize("name", [n for n in JOB_SCRIPTS if not n.endswith(".py")])
 def test_every_job_script_parses(name: str) -> None:
+    """bash's own parse; the Python scripts are held to Python 3.9 in ``test_model_tunnel.py``."""
     done = subprocess.run(["bash", "-n", str(JOBS / name)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 
 
 def test_the_scripts_commit_no_site_detail() -> None:
-    for name in JOB_SCRIPTS:
-        text = (JOBS / name).read_text()
-        assert not re.search(r"#SBATCH\s+--(partition|account|qos|mail|nodelist)", text), name
+    docs = HERE.parent / "docs" / "model-service.md"
+    for path in [*(JOBS / name for name in JOB_SCRIPTS), docs]:
+        text = path.read_text()
+        assert not re.search(r"#SBATCH\s+--(partition|account|qos|mail|nodelist)", text), path
         assert (
             not re.search(r"\$WORK\b", text) and "/home/" not in text and "/scratch" not in text
-        ), name
+        ), path
 
 
 def test_the_build_job_needs_its_inputs_and_pins_the_web_ui_version(tmp_path: Path) -> None:
