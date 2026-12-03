@@ -5,7 +5,8 @@ Tables use one convention everywhere: a ``---row`` line, then the row's cells jo
 mark in a cell is written `` [a]`` and its footnote ``[TABLE FOOTNOTE] [a] ...``, so a row
 keeps its footnote (de novo, say). ``quotes.normalise_text``
 reads that convention (it turns ` | ` into a space and drops ``---row``), so a quote that spans
-table cells is found. Nothing is filtered by gene or by sheet: a reader gets the whole file.
+table cells is found. Nothing here is filtered by gene or by sheet; only a supplement larger than
+the batch budget reaches a reader cut to its rows naming the gene (``reduce.py``).
 """
 
 from __future__ import annotations

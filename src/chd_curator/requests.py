@@ -17,7 +17,9 @@ nothing written (R-SWA-60): no judge row could carry it, so the owner's correcti
 
 A manifest names a file on three kinds of line, outside its fenced blocks: ``- text path: P`` and
 ``- abstract path: P`` (``batch.py`` and ``compare.py``) and ``- supplement: P`` (``batch.py``
-adds `` (N bytes)``, ``compare.py`` does not). ``extract`` and ``blind-read`` read
+adds `` (N bytes)``, ``compare.py`` does not); for a reading copy (``reduce.py``) the
+``- supplement:`` line names the copy and a ``- reduced: from P (...)`` line the original, which
+is not sent. ``extract`` and ``blind-read`` read
 ``batches/batch-NN.md`` (one row per batch of ``batches.json``, in its order, the same rows for
 both roles); ``judge`` reads each ``judging/judge-NN.md`` that exists, sorted. ``gene`` is the
 symbol as typed, which names the run's directory (``ask`` finds the run by it); ``mode`` is the

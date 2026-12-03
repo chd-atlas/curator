@@ -221,6 +221,39 @@ def _both(*edits: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]]
     return edit
 
 
+def test_the_judge_reads_the_reading_copy_the_batch_gave_its_readers(
+    tmp_path: Path, atlas_root: Path, stub_atlas: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A supplement ``batch`` reduced (recorded in batches.json) reaches the judge as the same
+    copy the readers read, with the line saying what it was cut from."""
+    p = _merged(tmp_path, atlas_root, stub_atlas, monkeypatch)
+    supplement = "local/literature/texts/91000002/supplements/s1.txt"
+    copy = "local/literature/runs/TBX5/r1/batches/reduced/91000002/s1.txt"
+    (p.root / copy).parent.mkdir(parents=True)
+    (p.root / copy).write_text("[REDUCED COPY] of a supplement\n")
+    plan = json.loads(p.batches_json.read_text())
+    plan["batches"][0]["reduced"] = [
+        {
+            "pmid": "PMID:91000002",
+            "supplement": supplement,
+            "copy": copy,
+            "source_bytes": 200000,
+            "copy_bytes": 31,
+            "rows": 5001,
+            "kept": 6,
+            "names": ["TBX5"],
+        }
+    ]
+    p.batches_json.write_text(json.dumps(plan))
+    assert _compare(p, stub_atlas)[0] == 0
+    text = (p.judging / "judge-01.md").read_text()
+    assert (
+        f"- supplement: {copy}\n"
+        f"- reduced: from {supplement} (200000 bytes, over the batch budget)\n"
+    ) in text
+    assert f"- supplement: {supplement}\n" not in text
+
+
 def test_span_notation_and_phenotype_order_alone_are_span_only_or_agreed(
     schema: dict[str, Any], base: dict[str, Any]
 ) -> None:

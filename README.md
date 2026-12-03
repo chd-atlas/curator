@@ -20,7 +20,7 @@ NCBI expects anyone who reproduces or redistributes it to follow the copyright h
 ## Install
 
 ```bash
-uv tool install git+https://github.com/chd-atlas/curator@v0.1.5
+uv tool install git+https://github.com/chd-atlas/curator@v0.1.6.10
 ```
 
 Then, in Claude Code:
@@ -167,14 +167,27 @@ lists the fields and each paper's findings as curated, with `approved_by`, `appr
 `approved_digest` left out because a reader needs none of them. A manifest gives each paper's text, abstract and
 supplement paths (with sizes) relative to `--root`, as `local/literature/texts/<digits>/fulltext.txt`,
 never absolute, so the same run planned in two roots writes the same manifest (an agent running from the atlas
-root opens a path from there), and names no other file of the run.
+root opens a path from there), and names no other file of the run but a reading copy.
+A supplement larger than the budget is sent to the readers as a reading copy,
+`batches/reduced/<digits>/<name>` in the run folder: every line that is not a table row, each
+table's first 5 rows and every later row naming the gene (its symbol, aliases, previous symbols,
+Ensembl gene id or UniProt accessions in the atlas's `mirrors/genes.tsv`, as a whole word in any
+case), each run of rows left out marked `[ROWS NOT SHOWN] N rows ...`. The manifest names the copy
+as the supplement and the original on a `- reduced: from <path> (N bytes, over the batch budget)`
+line; `batches.json` records each copy under its batch's `reduced`, the judge's manifests name the
+same copy, and `report` notes it. A file that would lose no row (prose, say) is sent whole, and a
+batch still over the reader's context is refused by `ask` as before. The plan itself is unchanged:
+a paper whose supplements together exceed the budget still gets a batch alone.
 Example output: `planned 1 batch for 3 papers (budget 170,000 bytes): 01 3 papers 637 bytes`; a
+plan with a reading copy appends `; reduced 1 supplement over the budget to its rows naming the
+gene: PMID:<n> <name> (K of R rows)`, and a
 backfill's default selection appends `; skipped N findings already holding a declared field` when
 it left any out. `<SYMBOL>` may be an alias or a previous symbol (the run directory is named as
-typed, the literature file by the approved symbol, as for `merge`). It writes the manifests first and `batches.json` last, and exits 2 with nothing
+typed, the literature file by the approved symbol, as for `merge`). It writes the reading copies, then the manifests, and `batches.json` last, and exits 2 with nothing
 written when `batches.json` exists or `batches/` holds a file, `texts.json` is missing, a selected
 paper is not in it or has neither text nor abstract or has no year, nothing is selected, a field
-is unknown or forbidden, or an explicit `--findings` id already holds a declared field.
+is unknown or forbidden, an explicit `--findings` id already holds a declared field, or a
+supplement over the budget cannot be read or its gene has no row in `mirrors/genes.tsv`.
 `--mode reread` is not planned by this command yet.
 
 ### Merge a run
@@ -1062,7 +1075,7 @@ tier's core-hours come only from the `--local-usage` sidecars `serve-and-ask.sh`
 "not measured" without one. Per finding: `agreed` is `assemble.json`'s `verified`, `judged` its `judged`,
 `corrected by the owner` the findings whose latest decision in `decisions/*.json` is `fix`, and
 `normalised` the findings `normalise.json` placed. A role that ran on rules differing from its
-register entry's gets a warning. Tokens and seconds spent on failed attempts are counted (`ask` records them on the error row); a model with no register entry (a shadow run) gets a note, and decisions naming findings outside the run are listed and not counted. `chd-curator report` writes no approval.
+register entry's gets a warning. Tokens and seconds spent on failed attempts are counted (`ask` records them on the error row); a model with no register entry (a shadow run) gets a note, and decisions naming findings outside the run are listed and not counted. Each supplement the readers got as a reading copy (`batches.json`'s `reduced`) gets a note giving its size and the rows kept, and `report.json` lists it under reduced_supplements. `chd-curator report` writes no approval.
 
 ## Container images
 

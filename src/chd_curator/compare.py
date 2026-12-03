@@ -50,6 +50,7 @@ from chd_curator.diff import (
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.notation import apply_rules
 from chd_curator.records import is_empty, literature_path
+from chd_curator.reduce import manifest_lines
 from chd_curator.run import (
     Batch,
     BatchPlan,
@@ -619,7 +620,13 @@ def _manifest(
             lines.append(f"- text path: {manifest_path(run.root, paper.text)}")
         if paper.abstract:
             lines.append(f"- abstract path: {manifest_path(run.root, paper.abstract)}")
-        lines += [f"- supplement: {manifest_path(run.root, s)}" for s in paper.supplements]
+        copies = {r.supplement: r for r in batch.reduced if r.pmid == item.publication}
+        for s in paper.supplements:
+            named = manifest_path(run.root, s)
+            if named in copies:  # the reading copy the batch's readers got (reduce.py)
+                lines += manifest_lines(copies[named], sized=False)
+            else:
+                lines.append(f"- supplement: {named}")
         lines.append("")
         for name, a, b in item.fields:
             lines.append(f"- {name}: first {_j(a)} | second {_j(b)}")
