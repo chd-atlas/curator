@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from chd_curator.batch import BatchError, plan_batches, prepare_batches, write_plan
 from chd_curator.cli import app
+from chd_curator.requests import read_requests
 from chd_curator.run import Batch, PaperText, RunPaths
 from run_fixture import copy_run_fixture, run_paths
 
@@ -125,8 +126,10 @@ def test_a_symbol_typed_as_a_previous_name_finds_the_approved_symbols_literature
     tmp_path: Path, atlas_root: Path
 ) -> None:
     """m14: the run directory is named as typed (HOS), the literature file by the approved symbol
-    (TBX5), as for merge, compare, assemble and check-batch."""
+    (TBX5), as for merge, compare, assemble and check-batch; so are the names a reading copy keeps
+    rows for (the gene mirror has no row for HOS)."""
     p = _fresh(tmp_path, atlas_root)
+    _big_table(p)
     (p.root / "local/literature/runs/TBX5").rename(p.root / "local/literature/runs/HOS")
     result = runner.invoke(
         app,
@@ -135,6 +138,16 @@ def test_a_symbol_typed_as_a_previous_name_finds_the_approved_symbols_literature
     )
     assert result.exit_code == 0, result.output
     assert (p.root / "local/literature/runs/HOS/r1/batches.json").is_file()
+    assert "(6 of 5001 rows)" in result.output
+
+
+def test_a_supplement_exactly_the_budget_is_read_whole(tmp_path: Path, atlas_root: Path) -> None:
+    """The same boundary as the plan's: only a supplement over the budget is cut."""
+    p = _fresh(tmp_path, atlas_root)
+    size = _big_table(p)
+    prepared = prepare_batches(p, "new", (), (), size)
+    assert prepared.copies == {} and all(b.reduced == () for b in prepared.plan.batches)
+    assert len(prepare_batches(p, "new", (), (), size - 1).copies) == 1
 
 
 def test_the_fixture_budget_reproduces_the_committed_two_batches(
@@ -173,6 +186,86 @@ def test_backfill_shows_the_curated_finding_without_its_approval_and_names_no_ru
             assert run_file not in text
         for run_file in ("/judging/", "/judge/"):
             assert run_file not in text
+
+
+GENES = (
+    "hgnc_id\tsymbol\tname\taliases\tprev_symbols\tensembl_gene\tncbi_gene\tlocus\tuniprot\n"
+    "HGNC:11604\tTBX5\tT-box 5\t\tHOS\tENSG00000089225\t6910\t12q24.21\tQ99593\n"
+)
+SUPPLEMENT = "local/literature/texts/91000002/supplements/s1.txt"
+COPY = "local/literature/runs/TBX5/r1/batches/reduced/91000002/s1.txt"
+
+
+def _big_table(p: RunPaths) -> int:
+    """PMID:91000002's supplement becomes a 5,001-row sheet over the 170,000-byte budget, with
+    one row naming TBX5 at row 2,500; the gene mirror the reduction reads sits in the root.
+    Returns the supplement's size."""
+    (p.root / "mirrors").mkdir()
+    (p.root / "mirrors" / "genes.tsv").write_text(GENES)
+    rows = ["ID | Gene | value"] + [f"g{i} | GENE{i} | {'0' * 30}" for i in range(4999)]
+    rows.insert(2500, "t | Tbx5 | 1")
+    text = "## Sheet: big\n" + "\n".join(f"---row\n{r}" for r in rows)
+    path = p.root / SUPPLEMENT
+    path.write_text(text)
+    return path.stat().st_size
+
+
+def test_a_supplement_over_the_budget_is_read_as_its_table_head_and_the_rows_naming_the_gene(
+    tmp_path: Path, atlas_root: Path
+) -> None:
+    """The plan is the one the whole file gives (the paper alone in batch 01), batches.json
+    records the reduction, the manifest names the copy and says what it was cut from, and the
+    reader's request carries the copy, never the whole file."""
+    p = _fresh(tmp_path, atlas_root)
+    source = _big_table(p)
+    assert source > 170_000
+    code, out = _batch(p, "--mode", "new")
+    assert code == 0, out
+    assert out == (
+        "planned 2 batches for 3 papers (budget 170,000 bytes): 01 1 paper 283 bytes; "
+        "02 2 papers 354 bytes; reduced 1 supplement over the budget to its rows naming the "
+        "gene: PMID:91000002 s1.txt (6 of 5001 rows)\n"
+    )
+    copy = p.root / COPY
+    expected = "\n".join(
+        [
+            f"[REDUCED COPY] of {SUPPLEMENT}, a supplement over the batch budget: each table's "
+            "first 5 rows and every row naming TBX5, HOS, ENSG00000089225 or Q99593 (a whole "
+            "word, any case) are kept, 6 of 5001 rows; a [ROWS NOT SHOWN] line says how many "
+            "rows were left out at that place.",
+            "## Sheet: big",
+            "---row\nID | Gene | value",
+            *[f"---row\ng{i} | GENE{i} | {'0' * 30}" for i in range(4)],
+            "[ROWS NOT SHOWN] 2495 rows naming none of the names above",
+            "---row\nt | Tbx5 | 1",
+            "[ROWS NOT SHOWN] 2500 rows naming none of the names above",
+        ]
+    )
+    assert copy.read_text() == expected
+    batches = json.loads(p.batches_json.read_text())["batches"]
+    assert batches[0]["reduced"] == [
+        {
+            "pmid": "PMID:91000002",
+            "supplement": SUPPLEMENT,
+            "copy": COPY,
+            "source_bytes": source,
+            "copy_bytes": copy.stat().st_size,
+            "rows": 5001,
+            "kept": 6,
+            "names": ["TBX5", "HOS", "ENSG00000089225", "Q99593"],
+        }
+    ]
+    assert "reduced" not in batches[1]
+    manifest = (p.batches_dir / "batch-01.md").read_text()
+    assert (
+        f"- supplement: {COPY} ({copy.stat().st_size} bytes)\n"
+        f"- reduced: from {SUPPLEMENT} ({source} bytes, over the batch budget)\n"
+    ) in manifest
+    out_file = tmp_path / "rows.jsonl"
+    assert read_requests(p.root, "TBX5", "r1", "extract", out_file) == 2
+    texts = json.loads(out_file.read_text().splitlines()[0])["inputs"]["texts"]
+    assert f"--- file: {COPY} ---\n[REDUCED COPY] of " in texts
+    assert f"--- file: {SUPPLEMENT} ---" not in texts and "g4998 |" not in texts
 
 
 def _with_findings(p: RunPaths) -> None:
@@ -321,6 +414,11 @@ REFUSALS = [
     (_no_text_no_abstract, ["--mode", "new"], "PMID:91000004: has neither"),
     (_no_year, ["--mode", "new"], "PMID:91000004: has no year"),
     (_no_literature, ["--mode", "new"], "no literature file"),
+    (
+        lambda p: (_big_table(p), (p.root / "mirrors" / "genes.tsv").unlink()),
+        ["--mode", "new"],
+        "mirrors/genes.tsv: cannot be read",
+    ),
     (lambda p: None, ["--mode", "new", "--fields", "screened"], "belong to --mode backfill"),
     (lambda p: None, ["--mode", "backfill"], "needs --fields"),
     (lambda p: None, ["--mode", "backfill", "--fields", "nonesuch"], "'nonesuch'"),

@@ -1065,11 +1065,15 @@ def batch(
     literature file by the approved symbol. The budget is budget-kb x 1,000 bytes of main text per
     batch. A manifest names each text, abstract and supplement by its path relative to --root
     (`local/literature/texts/<digits>/fulltext.txt`), so it reads the same wherever the run was
-    planned; an agent running from the atlas root opens the path from there. A backfill's summary
+    planned; an agent running from the atlas root opens the path from there. A supplement larger
+    than the budget is named as a reading copy in the run folder: each table's first 5 rows and
+    the rows naming the gene (its names in the atlas's mirrors/genes.tsv), the cuts marked; the
+    summary line lists each. A backfill's summary
     line says how many findings its default selection left out for holding a declared field. Exit
     2, nothing written, when the run is already batched, has no
-    texts.json, a selected paper has no text or year, or a field is unknown, forbidden or one
-    that compare does not compare as a field of its own.
+    texts.json, a selected paper has no text or year, a field is unknown, forbidden or one
+    that compare does not compare as a field of its own, or a supplement over the budget cannot
+    be read or its gene has no row in mirrors/genes.tsv.
     """
     _require_root(root)
     if mode not in ("new", "backfill"):

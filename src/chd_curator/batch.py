@@ -5,7 +5,9 @@ from the selection of papers and the manifests (:func:`prepare_batches`, :func:`
 refusal is a :class:`BatchError`, or a ``RunFormatError`` for a ``texts.json`` that is malformed,
 raised before anything is written, so a refused run leaves every file as it was. A manifest is
 what both blind readers open: it names the paper's texts and, for a backfill, the findings as
-curated, and names no other file of the run.
+curated, and names no other file of the run but a reading copy: a supplement larger than the
+budget is named as the copy ``reduce.py`` makes of it, recorded in ``batches.json``'s ``reduced``
+and written under ``batches/reduced/`` before the manifests.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -24,11 +26,13 @@ from chd_curator.atlas import plain
 from chd_curator.diff import DiffError, compared_fields, finding_schema
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.records import is_empty, literature_path, pmid_key
+from chd_curator.reduce import ReduceError, gene_names, manifest_lines, reduce_text
 from chd_curator.run import (
     Batch,
     BatchPlan,
     Mode,
     PaperText,
+    Reduction,
     RunPaths,
     load_texts,
     manifest_path,
@@ -59,6 +63,7 @@ class Prepared:
     plan: BatchPlan
     manifests: dict[str, str]  # batch id -> manifest text
     skipped: int = 0  # a backfill's default selection: findings left out for holding a field
+    copies: dict[Path, str] = field(default_factory=dict)  # reading copy -> its text
 
 
 def _size(path: Path) -> int:
@@ -197,10 +202,13 @@ def _manifest(
             lines.append(f"- text path: {manifest_path(p.root, paper.text)}")
         if paper.abstract:
             lines.append(f"- abstract path: {manifest_path(p.root, paper.abstract)}")
-        lines += [
-            f"- supplement: {manifest_path(p.root, s)} ({_size(s)} bytes)"
-            for s in paper.supplements
-        ]
+        copies = {r.supplement: r for r in batch.reduced if r.pmid == pmid}
+        for s in paper.supplements:
+            named = manifest_path(p.root, s)
+            if named in copies:
+                lines += manifest_lines(copies[named], sized=True)
+            else:
+                lines.append(f"- supplement: {named} ({_size(s)} bytes)")
         lines.append("")
         if mode == "backfill":
             shown = [f for f in batch.findings if findings[f]["publication"] == pmid]
@@ -295,18 +303,73 @@ def prepare_batches(
             replace(b, findings=tuple(f for f in chosen if findings[f]["publication"] in b.papers))
             for b in batches
         )
+    copies: dict[Path, str] = {}
+    batches = tuple(
+        _with_copies(p, b, texts, budget_bytes, approved or p.symbol, copies) for b in batches
+    )
     shown = {
         fid: {k: v for k, v in f.items() if k not in _APPROVAL_FIELDS}
         for fid, f in findings.items()
     }
     plan = BatchPlan(mode, tuple(fields), budget_bytes, batches)
     manifests = {b.id: _manifest(p, b, texts, info, mode, fields, shown) for b in batches}
-    return Prepared(plan, manifests, skipped)
+    return Prepared(plan, manifests, skipped, copies)
+
+
+def _with_copies(
+    p: RunPaths,
+    batch: Batch,
+    texts: Mapping[str, PaperText],
+    budget_bytes: int,
+    symbol: str,
+    copies: dict[Path, str],
+) -> Batch:
+    """`batch` with a reading copy (``reduce.py``) of each of its supplements over the budget
+    that would lose a row; each copy's text is added to `copies`, under the path it is written
+    to. The gene's names are read only when a supplement is over the budget."""
+    found: list[Reduction] = []
+    names: tuple[str, ...] = ()
+    for pmid in batch.papers:
+        for s in texts[pmid].supplements:
+            source_bytes = _size(s)
+            if source_bytes <= budget_bytes:
+                continue
+            try:
+                names = names or gene_names(p.root, symbol)
+                text = s.read_text(encoding="utf-8")
+            except ReduceError as exc:
+                raise BatchError(f"{s}: over the budget, and {exc}") from None
+            except (OSError, UnicodeDecodeError) as exc:
+                raise BatchError(f"{s}: cannot be read as UTF-8 text: {exc}") from None
+            named = manifest_path(p.root, s)
+            reduced = reduce_text(text, names, named)
+            if reduced is None:
+                continue
+            copy = p.batches_dir / "reduced" / pmid.removeprefix("PMID:") / s.name
+            data = reduced.text
+            copies[copy] = data
+            found.append(
+                Reduction(
+                    pmid,
+                    named,
+                    manifest_path(p.root, copy),
+                    source_bytes,
+                    len(data.encode("utf-8")),
+                    reduced.rows,
+                    reduced.kept,
+                    names,
+                )
+            )
+    return replace(batch, reduced=tuple(found))
 
 
 def write_plan(p: RunPaths, prepared: Prepared) -> None:
-    """Manifests first, ``batches.json`` last: it is what marks the run as batched."""
+    """Reading copies, then manifests, ``batches.json`` last: it is what marks the run as
+    batched."""
     p.batches_dir.mkdir(parents=True, exist_ok=True)
+    for path, text in prepared.copies.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomically(path, text.encode("utf-8"))
     for batch_id, text in prepared.manifests.items():
         write_bytes_atomically(p.batches_dir / f"batch-{batch_id}.md", text.encode("utf-8"))
     write_batches(p, prepared.plan)
@@ -325,6 +388,16 @@ def summary(plan: BatchPlan, skipped: int = 0) -> str:
         f"planned {count} batch{'' if count == 1 else 'es'} for {papers} "
         f"paper{'' if papers == 1 else 's'} (budget {plan.budget_bytes:,} bytes): {parts}"
     )
+    reduced = [r for b in plan.batches for r in b.reduced]
+    if reduced:
+        many = len(reduced) != 1
+        line += (
+            f"; reduced {len(reduced)} supplement{'s' if many else ''} over the budget to "
+            f"{'their' if many else 'its'} rows naming the gene: "
+            + ", ".join(
+                f"{r.pmid} {Path(r.supplement).name} ({r.kept} of {r.rows} rows)" for r in reduced
+            )
+        )
     if skipped:
         what = "finding" if skipped == 1 else "findings"
         line += f"; skipped {skipped} {what} already holding a declared field"

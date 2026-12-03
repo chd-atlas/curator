@@ -80,9 +80,17 @@ from typing import Any, Final
 
 from chd_curator.backends.base import token_count
 from chd_curator.fs import write_bytes_atomically
+from chd_curator.reduce import listed
 from chd_curator.register import Entry, load_register
 from chd_curator.roles import ROLES
-from chd_curator.run import RunFormatError, RunPaths, load_assemble, load_normalise
+from chd_curator.run import (
+    RunFormatError,
+    RunPaths,
+    load_assemble,
+    load_batches,
+    load_normalise,
+    reduction_json,
+)
 
 REPORT_FORMAT: Final = 1
 LOCAL_ROLES: Final = ("triage-screen",)
@@ -424,8 +432,16 @@ def write_report(
     try:
         record = load_assemble(paths)
         normalised = _placed(paths)
+        plan = load_batches(paths) if paths.batches_json.is_file() else None
     except RunFormatError as exc:
         raise ReportError(str(exc)) from None
+    reduced = [r for b in plan.batches for r in b.reduced] if plan else []
+    for r in reduced:
+        notes.append(
+            f"note: {r.pmid}'s supplement {r.supplement} ({r.source_bytes} bytes, over the batch "
+            f"budget) was read as a reduced copy: {r.kept} of its {r.rows} table rows, each "
+            f"table's first rows and those naming {listed(r.names)}"
+        )
     decided = _owner_decisions(paths)
     if record is None:
         agreed: set[str] = set()
@@ -476,6 +492,7 @@ def write_report(
         "unqualified_models": unqualified,
         "decisions_outside_run": outside,
         "decisions_unmatched": unmatched_ids,
+        "reduced_supplements": [reduction_json(r) for r in reduced],
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path, md_path = out_dir / "report.json", out_dir / "report.md"

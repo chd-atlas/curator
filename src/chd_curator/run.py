@@ -575,11 +575,28 @@ def load_judge(p: RunPaths, only: str | None = None) -> dict[str, tuple[JudgeDec
 
 
 @dataclass(frozen=True)
+class Reduction:
+    """A supplement over the batch budget that the batch's readers get as a reading copy
+    (``reduce.py``): both paths as a manifest names them, the bytes of each, the table rows of
+    the original and of the copy, and the names of the gene the copy kept rows for."""
+
+    pmid: str
+    supplement: str
+    copy: str
+    source_bytes: int
+    copy_bytes: int
+    rows: int
+    kept: int
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Batch:
     id: str
     papers: tuple[str, ...]
     findings: tuple[str, ...]
     text_bytes: int
+    reduced: tuple[Reduction, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -592,6 +609,41 @@ class BatchPlan:
 
 _BATCHES_KEYS: Final = frozenset({"format", "mode", "fields", "budget_bytes", "batches"})
 _BATCH_KEYS: Final = frozenset({"id", "papers", "findings", "text_bytes"})
+# A batch with no reading copy has no `reduced` key, so a plan with none is written as before.
+_BATCH_OPTIONAL: Final = frozenset({"reduced"})
+_REDUCTION_KEYS: Final = frozenset(
+    {"pmid", "supplement", "copy", "source_bytes", "copy_bytes", "rows", "kept", "names"}
+)
+
+
+def _reductions(value: Any, path: Path, papers: tuple[str, ...]) -> tuple[Reduction, ...]:
+    found: list[Reduction] = []
+    for entry in _list(value, path, "reduced"):
+        row = _keys(entry, _REDUCTION_KEYS, path, "a reduction")
+        reduction = Reduction(
+            _pmid(row["pmid"], path, "pmid"),
+            _str(row["supplement"], path, "supplement"),
+            _str(row["copy"], path, "copy"),
+            _int(row["source_bytes"], path, "source_bytes", 1),
+            _int(row["copy_bytes"], path, "copy_bytes", 1),
+            _int(row["rows"], path, "rows", 1),
+            _int(row["kept"], path, "kept", 0),
+            _str_list(row["names"], path, "names"),
+        )
+        if reduction.pmid not in papers:
+            raise RunFormatError(
+                f"{path}: a reduction of {reduction.pmid}, not a paper of its batch"
+            )
+        if reduction.kept >= reduction.rows or not reduction.names:
+            raise RunFormatError(
+                f"{path}: the reduction of {reduction.supplement} keeps {reduction.kept} of "
+                f"{reduction.rows} rows for {len(reduction.names)} names; a copy leaves a row out "
+                "and looks for a name"
+            )
+        found.append(reduction)
+    if not found:
+        raise RunFormatError(f"{path}: 'reduced' is empty; a batch with no copy has no 'reduced'")
+    return tuple(found)
 
 
 def load_batches(p: RunPaths) -> BatchPlan:
@@ -603,19 +655,21 @@ def load_batches(p: RunPaths) -> BatchPlan:
     batches: list[Batch] = []
     seen: set[str] = set()
     for entry in _list(data["batches"], path, "batches"):
-        row = _keys(entry, _BATCH_KEYS, path, "a batch")
+        row = _keys(entry, _BATCH_KEYS, path, "a batch", _BATCH_OPTIONAL)
         batch_id = _str(row["id"], path, "id")
         if not _BATCH_ID.fullmatch(batch_id):
             raise RunFormatError(f"{path}: batch 'id' is {batch_id!r}; expected two or more digits")
         if batch_id in seen:
             raise RunFormatError(f"{path}: batch {batch_id} appears twice")
         seen.add(batch_id)
+        papers = _pmids(row["papers"], path, "papers")
         batches.append(
             Batch(
                 batch_id,
-                _pmids(row["papers"], path, "papers"),
+                papers,
                 _ids(row["findings"], path, "findings"),
                 _int(row["text_bytes"], path, "text_bytes", 0),
+                _reductions(row["reduced"], path, papers) if "reduced" in row else (),
             )
         )
     return BatchPlan(
@@ -624,6 +678,19 @@ def load_batches(p: RunPaths) -> BatchPlan:
         _int(data["budget_bytes"], path, "budget_bytes", 1),
         tuple(batches),
     )
+
+
+def reduction_json(r: Reduction) -> dict[str, Any]:
+    return {
+        "pmid": r.pmid,
+        "supplement": r.supplement,
+        "copy": r.copy,
+        "source_bytes": r.source_bytes,
+        "copy_bytes": r.copy_bytes,
+        "rows": r.rows,
+        "kept": r.kept,
+        "names": list(r.names),
+    }
 
 
 def write_batches(p: RunPaths, plan: BatchPlan) -> None:
@@ -640,6 +707,7 @@ def write_batches(p: RunPaths, plan: BatchPlan) -> None:
                     "papers": list(b.papers),
                     "findings": list(b.findings),
                     "text_bytes": b.text_bytes,
+                    **({"reduced": [reduction_json(r) for r in b.reduced]} if b.reduced else {}),
                 }
                 for b in plan.batches
             ],

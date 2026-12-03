@@ -17,7 +17,17 @@ from typer.testing import CliRunner
 from chd_curator.cli import app
 from chd_curator.register import Entry
 from chd_curator.report import ReportError, write_report
-from chd_curator.run import AssembleRecord, Comparison, RunPaths, write_assemble, write_comparison
+from chd_curator.run import (
+    AssembleRecord,
+    Batch,
+    BatchPlan,
+    Comparison,
+    Reduction,
+    RunPaths,
+    write_assemble,
+    write_batches,
+    write_comparison,
+)
 from chd_curator.site import BackendSpec, model_key
 
 runner = CliRunner()
@@ -483,3 +493,68 @@ def test_an_answer_row_with_no_model_key_is_named_not_called_none(tmp_path: Path
         "its answers were recorded in shadow or unqualified"
     ]
     assert report["unqualified_models"] == [{"role": "extract", "model_key": None, "answers": 1}]
+
+
+def test_each_supplement_read_as_a_reduced_copy_is_listed_and_noted(tmp_path: Path) -> None:
+    """batches.json is the record of what the readers were sent; a run with no batches.json
+    lists none (every earlier test's run)."""
+    run_dir = make_run(tmp_path / "root", verified=[1])
+    big = Reduction(
+        "PMID:2",
+        "texts/2/supplements/a.txt",
+        "runs/r1/batches/reduced/2/a.txt",
+        4600971,
+        1200,
+        17349,
+        6,
+        ("TBX5", "HOS"),
+    )
+    other = Reduction(
+        "PMID:2",
+        "texts/2/supplements/b.txt",
+        "runs/r1/batches/reduced/2/b.txt",
+        1794661,
+        900,
+        4121,
+        10,
+        ("TBX5", "HOS"),
+    )
+    plan = BatchPlan(
+        "new",
+        (),
+        170000,
+        (Batch("01", ("PMID:1",), (), 10), Batch("02", ("PMID:2",), (), 20, (big, other))),
+    )
+    write_batches(RunPaths(tmp_path / "root", "TBX5", "r1"), plan)
+    report = _report(run_dir, [], tmp_path / "out")
+    assert report["reduced_supplements"] == [
+        {
+            "pmid": "PMID:2",
+            "supplement": "texts/2/supplements/a.txt",
+            "copy": "runs/r1/batches/reduced/2/a.txt",
+            "source_bytes": 4600971,
+            "copy_bytes": 1200,
+            "rows": 17349,
+            "kept": 6,
+            "names": ["TBX5", "HOS"],
+        },
+        {
+            "pmid": "PMID:2",
+            "supplement": "texts/2/supplements/b.txt",
+            "copy": "runs/r1/batches/reduced/2/b.txt",
+            "source_bytes": 1794661,
+            "copy_bytes": 900,
+            "rows": 4121,
+            "kept": 10,
+            "names": ["TBX5", "HOS"],
+        },
+    ]
+    note = (
+        "note: PMID:2's supplement texts/2/supplements/a.txt (4600971 bytes, over the batch "
+        "budget) was read as a reduced copy: 6 of its 17349 table rows, each table's first rows "
+        "and those naming TBX5 or HOS"
+    )
+    assert note in report["notes"]
+    assert f"- {note}\n" in (tmp_path / "out" / "report.md").read_text()
+    assert sum("b.txt (1794661 bytes" in n and "10 of its 4121" in n for n in report["notes"]) == 1
+    assert _report(make_run(tmp_path / "bare"), [], tmp_path / "out2")["reduced_supplements"] == []

@@ -21,6 +21,7 @@ from chd_curator.run import (
     MergeRecord,
     PaperOutcome,
     Quote,
+    Reduction,
     Replacement,
     RunFormatError,
     TriageChange,
@@ -340,8 +341,15 @@ COMPARISON = Comparison(
     ("CHDA:LIT:0901004",),
     ("CHDA:LIT:0801005",),
 )
+REDUCTION = Reduction("PMID:2", "t/2/s.txt", "r/2/s.txt", 5000, 60, 300, 6, ("TBX5", "HOS"))
 PLAN = BatchPlan(
-    "backfill", ("variants", "summary"), 1000, (Batch("01", ("PMID:1",), ("CHDA:LIT:0000901",), 0),)
+    "backfill",
+    ("variants", "summary"),
+    1000,
+    (
+        Batch("01", ("PMID:1",), ("CHDA:LIT:0000901",), 0),
+        Batch("02", ("PMID:2",), ("CHDA:LIT:0000902",), 10, (REDUCTION,)),
+    ),
 )
 
 
@@ -411,6 +419,19 @@ def _edit(path: Path, change: Any) -> None:
     path.write_text(json.dumps(data))
 
 
+def _reduced() -> dict[str, Any]:
+    return {
+        "pmid": "PMID:91000002",
+        "supplement": "t/s.txt",
+        "copy": "r/s.txt",
+        "source_bytes": 400,
+        "copy_bytes": 40,
+        "rows": 3,
+        "kept": 2,
+        "names": ["TBX5"],
+    }
+
+
 def _plan() -> dict[str, Any]:
     return json.loads((R / "batches.json").read_text())
 
@@ -430,6 +451,18 @@ def _plan() -> dict[str, Any]:
         ("batches.json", lambda d: d["batches"][0].update(papers=["91"]), "'91'"),
         ("batches.json", lambda d: d["batches"][0].update(findings=["x"]), "'x'"),
         ("batches.json", lambda d: d["batches"][0].update(extra=1), "extra"),
+        ("batches.json", lambda d: d["batches"][0].update(reduced=[]), "'reduced' is empty"),
+        *[
+            ("batches.json", lambda d, c=change: d["batches"][0].update(reduced=[c(_reduced())]), e)
+            for change, e in [
+                (lambda r: r | {"pmid": "PMID:5"}, "PMID:5, not a paper of its batch"),
+                (lambda r: r | {"kept": 3}, "keeps 3 of 3 rows"),
+                (lambda r: r | {"names": []}, "for 0 names"),
+                (lambda r: r | {"rows": 0}, "'rows'"),
+                (lambda r: r | {"copy": None}, "'copy'"),
+                (lambda r: r | {"extra": 1}, "extra"),
+            ]
+        ],
         ("comparison.json", lambda d: d.update(only_first=[1]), "'only_first'"),
         ("comparison.json", lambda d: d.update(extra=[]), "extra"),
     ],
