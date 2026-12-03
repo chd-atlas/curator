@@ -107,6 +107,23 @@ def names_a_residue(text: str) -> bool:
     return body not in _NO_RESIDUE
 
 
+_RESIDUE: Final = re.compile(rf"({_THREE})(\d+)")
+
+
+def named_residues(text: str) -> list[tuple[str, int]]:
+    """The residues a ``p.`` description names, as (one-letter residue, position), in order.
+
+    Read on ``three_letter``'s form, up to ``fs`` or ``ext``: what follows them counts residues
+    (``fsTer5``, ``ext-5``), it numbers none. ``p.(Ala265Ala)`` names ``A`` at 265 (the new
+    residue carries no position), ``Lys10_Leu12delins...`` names ``K`` at 10 and ``L`` at 12, and
+    ``Ter`` is ``*``. A ``p.`` naming no residue (``p.?``) gives an empty list.
+    """
+    if not names_a_residue(text if "p." in text else f"p.{text}"):
+        return []
+    body = re.split(r"fs|ext", three_letter(text), maxsplit=1)[0]
+    return [(THREE_LETTER[m[1]], int(m[2])) for m in _RESIDUE.finditer(body)]
+
+
 def three_letter(text: str) -> str:
     """The description after ``p.`` with every one-letter residue written in three letters.
 

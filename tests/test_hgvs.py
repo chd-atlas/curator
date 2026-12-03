@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import pytest
 
-from chd_curator.hgvs import names_a_residue, protein_key, same_protein_change, three_letter
+from chd_curator.hgvs import (
+    named_residues,
+    names_a_residue,
+    protein_key,
+    same_protein_change,
+    three_letter,
+)
 
 
 @pytest.mark.parametrize(
@@ -114,3 +120,22 @@ def test_protein_key_keeps_a_same_residue_change_as_written_like_the_atlas(
 ) -> None:
     """The reading X#X -> X#= belongs to the comparison only: keys group as the atlas's do."""
     assert protein_key(text) == key
+
+
+@pytest.mark.parametrize(
+    ("text", "residues"),
+    [
+        ("p.(Ala265Ala)", [("A", 265)]),
+        ("p.D111Y", [("D", 111)]),
+        ("NP_852259.1:p.(Lys10_Leu12delinsTrp)", [("K", 10), ("L", 12)]),
+        ("p.Arg279GlyfsTer5", [("R", 279)]),  # Ter5 counts residues after the shift
+        ("p.Ter519GlnextTer?", [("*", 519)]),
+        ("p.Met1ext-5", [("M", 1)]),
+        ("p.R279X", [("R", 279)]),
+        ("p.?", []),
+    ],
+)
+def test_named_residues_are_the_positions_a_p_names_not_its_counts(
+    text: str, residues: list[tuple[str, int]]
+) -> None:
+    assert named_residues(text) == residues
