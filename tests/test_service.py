@@ -1,0 +1,199 @@
+"""The service's flags come from one register entry, and its weights are checked first."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ruamel.yaml import YAML
+
+from chd_curator.register import find_entry, load_register
+from chd_curator.service import ServiceError, main, service_flags, verify_weights, weight_files
+from chd_curator.site import BackendSpec, model_key
+
+RUN3 = find_entry("triage-screen", "deepseek-v4-flash-cpu-think", load_register())
+SOCK = Path("/s/model.sock")
+OWNED = [
+    "--host",
+    "--port",
+    "--alias",
+    "--api-key",
+    "--api-key-file",
+    "--slots",
+    "--webui",
+    "--ui",
+    "--props",
+    "-np",
+    "-c",
+    "-t",
+    "-m",
+]
+ARGS = ["--load-mode", "none", "--reasoning", "on", "--reasoning-budget", "2048"]
+
+
+def _with(**settings: Any):  # type: ignore[no-untyped-def]
+    merged = {**RUN3.backend["settings"], **settings}
+    return dataclasses.replace(RUN3, backend={**RUN3.backend, "settings": merged})
+
+
+def test_flags_for_run_3s_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 144)  # the node; must not leak into -t
+    flags = service_flags(RUN3, Path("/w/x-00001-of-00002.gguf"), tmp_path / "s" / "model.sock")
+    assert flags == [
+        "-m", "/w/x-00001-of-00002.gguf", "-np", "4", "-c", "32768", "-t", "64",
+        "--load-mode", "none", "--reasoning", "on", "--reasoning-budget", "2048",
+        "--host", str(tmp_path / "s" / "model.sock"),
+        "--alias", "openai_compat:DeepSeek-V4-Flash-0731-MXFP4@cdb887cf78a0",
+        "--no-webui", "--no-slots",
+    ]  # fmt: skip
+
+
+def test_the_equals_forms_are_accepted() -> None:
+    entry = _with(server_args=["--load-mode=none", "--reasoning=off"])
+    assert "--load-mode=none" in service_flags(entry, Path("/m.gguf"), SOCK)
+
+
+def _refused(cause: str, entry: Any, sock: Path = SOCK) -> tuple[Any, Path, str]:
+    return entry, sock, cause
+
+
+@pytest.mark.parametrize(
+    ("entry", "sock", "cause"),
+    [
+        *(
+            _refused(k, _with(**{k: v}))
+            for k in ("slots", "context_per_slot", "cores")
+            for v in (0, None)
+        ),
+        _refused("--load-mode", _with(server_args=["--reasoning", "on"])),
+        _refused("--load-mode", _with(server_args=["--load-mode", "mmap", "--reasoning", "on"])),
+        _refused("--reasoning", _with(server_args=["--load-mode", "none", "--reasoning", "auto"])),
+        _refused("--reasoning", _with(server_args=["--load-mode", "none"])),
+        *(_refused(flag, _with(server_args=[*ARGS, flag, "x"])) for flag in OWNED),
+        _refused("--port", _with(server_args=[*ARGS, "--port=80"])),
+        *(
+            _refused(flag, _with(server_args=[*ARGS, flag]))
+            for flag in ["-v", "--verbose", "--log-verbose", "-lv", "--log-verbosity", "--log-file"]
+        ),
+        _refused(".sock", RUN3, Path("/s/model.socket")),
+        _refused("107", RUN3, Path("/" + "a" * 110 + ".sock")),
+    ],
+)
+def test_an_entry_the_service_cannot_run_truthfully_is_refused(
+    entry: Any, sock: Path, cause: str
+) -> None:
+    with pytest.raises(ServiceError, match=cause):
+        service_flags(entry, Path("/m.gguf"), sock)
+
+
+def test_a_socket_path_of_exactly_107_bytes_is_accepted() -> None:
+    sock = Path("/" + "a" * (107 - len("/.sock")) + ".sock")
+    assert len(os.fsencode(sock)) == 107
+    assert service_flags(RUN3, Path("/m.gguf"), sock)[-5] == str(sock)
+
+
+def _weights(tmp_path: Path) -> tuple[Any, Path, list[Path]]:
+    d = tmp_path / "w"
+    d.mkdir()
+    files = []
+    pinned = []
+    for i, body in enumerate((b"first file", b"second file, longer"), start=1):
+        p = d / f"real-A-0000{i}-of-00002.gguf"
+        p.write_bytes(body)
+        files.append(p)
+        pinned.append(
+            {
+                "name": f"…-A-0000{i}-of-00002.gguf",
+                "bytes": len(body),
+                "sha256": hashlib.sha256(body).hexdigest(),
+            }
+        )
+    weights = {**RUN3.backend["settings"]["weights"], "files": pinned}
+    return _with(weights=weights), d, files
+
+
+def test_verified_weights_return_the_first_file(tmp_path: Path) -> None:
+    entry, d, files = _weights(tmp_path)
+    assert weight_files(entry, d) == files
+    assert verify_weights(entry, d) == files[0]
+
+
+def test_a_changed_byte_is_refused_naming_the_file(tmp_path: Path) -> None:
+    entry, d, files = _weights(tmp_path)
+    files[1].write_bytes(b"second file, longeR")  # same size, one byte differs
+    with pytest.raises(ServiceError, match="00002.gguf.*sha256"):
+        verify_weights(entry, d)
+    files[1].write_bytes(b"short")
+    with pytest.raises(ServiceError, match="00002.gguf.*bytes"):
+        verify_weights(entry, d)
+
+
+def test_a_missing_file_is_refused(tmp_path: Path) -> None:
+    entry, d, files = _weights(tmp_path)
+    files[0].unlink()
+    with pytest.raises(ServiceError, match="0 files"):
+        verify_weights(entry, d)
+
+
+def test_two_files_matching_one_pinned_name_are_refused(tmp_path: Path) -> None:
+    entry, d, _ = _weights(tmp_path)
+    (d / "old-A-00001-of-00002.gguf").write_bytes(b"first file")
+    with pytest.raises(ServiceError, match="2 files"):
+        verify_weights(entry, d)
+
+
+def _register_file(tmp_path: Path, entry: Any) -> Path:
+    from chd_curator.register import REGISTER_PATH
+
+    data = YAML(typ="safe").load(REGISTER_PATH.read_text(encoding="utf-8"))
+    raw = next(e for e in data["entries"] if e["name"] == RUN3.name and e["role"] == RUN3.role)
+    raw["backend"]["settings"] = dict(entry.backend["settings"])
+    spec = BackendSpec(
+        id="t", kind="openai_compat", model=raw["backend"]["model"],
+        settings=raw["backend"]["settings"], context_tokens=1, concurrency=1, key_env=None,
+    )  # fmt: skip
+    raw["model_key"] = model_key(spec)  # the key covers the weights, so it changes with them
+    path = tmp_path / "register.yaml"
+    with path.open("w", encoding="utf-8") as out:
+        YAML(typ="safe").dump({"entries": [raw]}, out)
+    return path
+
+
+def test_main_prints_nul_separated_flags_and_exits_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry, d, files = _weights(tmp_path)
+    reg = _register_file(tmp_path, entry)
+    code = main(["flags", "triage-screen", RUN3.name, str(d), str(SOCK), str(reg)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.split("\0") == service_flags(
+        find_entry("triage-screen", RUN3.name, load_register(reg)), files[0], SOCK
+    )
+
+
+def test_main_refusal_exits_2_with_nothing_on_stdout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry, d, files = _weights(tmp_path)
+    reg = _register_file(tmp_path, entry)
+    files[0].write_bytes(b"tampered!!")
+    code = main(["flags", "triage-screen", RUN3.name, str(d), str(SOCK), str(reg)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert captured.err.startswith("error: ") and "00001" in captured.err
+    assert main(["flags", "triage-screen", "nope", str(d), str(SOCK), str(reg)]) == 2
+
+
+def test_it_runs_as_a_module(tmp_path: Path) -> None:
+    done = subprocess.run(
+        [sys.executable, "-m", "chd_curator.service", "flags"], capture_output=True, text=True
+    )
+    assert done.returncode == 2 and done.stdout == ""

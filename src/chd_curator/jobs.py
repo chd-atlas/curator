@@ -62,6 +62,21 @@ def local_site_text(site: Path, role: str, base_url: str) -> str:
     return out.getvalue()
 
 
+def server_args_words(raw: object, where: str) -> list[str]:
+    """The words of a ``server_args`` value, a non-empty string or a list of single words
+    (an element holding whitespace is refused, since a launcher word-splits the flags);
+    ``SiteError`` naming ``where`` otherwise."""
+    if isinstance(raw, str) and raw.split():
+        return raw.split()
+    if (
+        isinstance(raw, list)
+        and raw
+        and all(isinstance(a, str) and a and not any(c.isspace() for c in a) for a in raw)
+    ):
+        return list(raw)
+    raise SiteError(f"{where} must be the llama-server flags, a string or a list of single words")
+
+
 def server_args_of(site: Path, role: str) -> str:
     """The llama-server flags of the site's ``role``: its ``settings.server_args``, a string or a
     list of strings (joined with spaces; an element holding whitespace is refused, since the
@@ -71,18 +86,7 @@ def server_args_of(site: Path, role: str) -> str:
     if role not in loaded.roles:
         raise SiteError(f"{site} has no role {role!r}")
     raw = loaded.roles[role].settings.get("server_args")
-    if isinstance(raw, str) and raw.split():
-        return " ".join(raw.split())
-    if (
-        isinstance(raw, list)
-        and raw
-        and all(isinstance(a, str) and a and not any(c.isspace() for c in a) for a in raw)
-    ):
-        return " ".join(raw)
-    raise SiteError(
-        f"roles.{role}.settings.server_args must be the llama-server flags, a string or a list "
-        "of single words"
-    )
+    return " ".join(server_args_words(raw, f"roles.{role}.settings.server_args"))
 
 
 def cores_of(site: Path, role: str) -> int:
