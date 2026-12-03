@@ -328,16 +328,19 @@ def test_job_script_prints_the_path_of_each_packaged_script_and_refuses_others()
         done = runner.invoke(app, ["job-script", name])
         assert done.exit_code == 0 and Path(done.output.strip()) == JOBS / name
         assert Path(done.output.strip()).is_absolute()
-        assert os.access(JOBS / name, os.X_OK)
+        # A unit file is not run, and systemd warns about an executable one ("Configuration file
+        # %s is marked executable", a string in systemd 249's libsystemd-shared).
+        assert os.access(JOBS / name, os.X_OK) is (not name.endswith(".service"))
     bad = runner.invoke(app, ["job-script", "nope.sh"])
     assert bad.exit_code == 2
     assert all(name in bad.output for name in JOB_SCRIPTS)
     assert set(JOB_SCRIPTS) == {p.name for p in JOBS.iterdir()}
 
 
-@pytest.mark.parametrize("name", [n for n in JOB_SCRIPTS if not n.endswith(".py")])
+@pytest.mark.parametrize("name", [n for n in JOB_SCRIPTS if n.endswith((".sh", ".sbatch"))])
 def test_every_job_script_parses(name: str) -> None:
-    """bash's own parse; the Python scripts are held to Python 3.9 in ``test_model_tunnel.py``."""
+    """bash's own parse; the Python scripts are held to Python 3.9 in ``test_model_tunnel.py``,
+    and the unit is read in ``test_serve_model.py``."""
     done = subprocess.run(["bash", "-n", str(JOBS / name)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 

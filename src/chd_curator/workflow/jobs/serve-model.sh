@@ -1,0 +1,124 @@
+#!/bin/bash
+# Run the group's model server: one register entry's llama-server, in the curator-llama image,
+# listening only on a Unix socket. The systemd user unit model-service.service runs it as the
+# service account; docs/model-service.md (the operator half) sets up the account, the files and
+# the unit.
+#
+#   serve-model.sh ENV_FILE
+#
+# ENV_FILE (an absolute path) is read with bash's `source` (NAME=value lines; quote a value that
+# holds a space). Only it counts: every setting below is cleared from the environment first.
+#   MODEL_ROLE      the register role, e.g. triage-screen
+#   MODEL_ENTRY     the entry's name in that role, e.g. deepseek-v4-flash-cpu-think
+#   WEIGHTS_DIR     the folder holding the entry's pinned weight files (bound into the image)
+#   IMAGE           the curator-llama image file
+#   IMAGE_SHA256    the image file's sha256, as sha256sum prints it
+#   SOCKET          the socket the server listens on, <folder>/<name>.sock; the folder must be
+#                   the running user's and mode 700
+#   CPUS            optional: a `taskset -c` CPU list the server is pinned to
+#   NUMACTL         optional: options for `numactl` (split on spaces)
+#   MODEL_REGISTER  optional: a register file read in place of the image's own (the tests set it;
+#                   leave it out in service)
+#
+# Every check runs before anything starts, and a check that fails starts nothing:
+#   exit 2  no ENV_FILE, a relative one, or one that cannot be read; a setting missing or empty;
+#           a variable SINGULARITYENV_* or APPTAINERENV_* set (--cleanenv would pass it on); the
+#           socket's folder missing, not the running user's or not mode 700; something at SOCKET
+#           that is not a socket; the entry's flags refused (`python -m chd_curator.service
+#           flags`, run in the image: an unknown entry, a weight file that differs from its pins,
+#           ...), or a flags step that failed whatever it printed, or printed nothing
+#   exit 1  the image cannot be read, or its sha256 is not IMAGE_SHA256; a server answers on
+#           SOCKET (any HTTP reply to /health, 503 while loading included); something there
+#           accepted the connection and did not answer
+# A socket file nobody listens on (connection refused: a crashed server's) is removed. Then the
+# script replaces itself with the server (exec), so the unit's main process is llama-server,
+# started with the entry's flags exactly: threads, slots and context from the entry, never from
+# the machine. Both singularity calls use --cleanenv, because llama.cpp reads LLAMA_ARG_*
+# variables and none may reach it.
+
+set -euo pipefail
+
+die() {
+  local code="$1"
+  shift
+  echo "serve-model.sh: $*" >&2
+  exit "$code"
+}
+
+(( $# == 1 )) || die 2 "usage: serve-model.sh ENV_FILE"
+env_file="$1"
+# `source` looks a name without a slash up on PATH before the working directory.
+[[ "$env_file" == /* ]] || die 2 "ENV_FILE must be an absolute path, not $env_file"
+
+unset MODEL_ROLE MODEL_ENTRY WEIGHTS_DIR IMAGE IMAGE_SHA256 SOCKET CPUS NUMACTL MODEL_REGISTER
+# shellcheck source=/dev/null
+source "$env_file" || die 2 "cannot read the settings file $env_file"
+for name in MODEL_ROLE MODEL_ENTRY WEIGHTS_DIR IMAGE IMAGE_SHA256 SOCKET; do
+  [[ -n "${!name:-}" ]] || die 2 "$env_file does not set $name"
+done
+# --cleanenv still hands the container each SINGULARITYENV_X (and, under apptainer,
+# APPTAINERENV_X) as X, so such a variable could reach the server: none may be set.
+for name in $(compgen -e); do
+  case "$name" in
+    SINGULARITYENV_* | APPTAINERENV_*)
+      die 2 "$name is set; --cleanenv would pass it to the server"
+      ;;
+  esac
+done
+
+sum="$(sha256sum -- "$IMAGE")" || die 1 "cannot read the image $IMAGE"
+sum="${sum%% *}"
+[[ "$sum" == "$IMAGE_SHA256" ]] \
+  || die 1 "the image $IMAGE has sha256 $sum; IMAGE_SHA256 is $IMAGE_SHA256"
+
+folder="$(dirname -- "$SOCKET")"
+owner_mode="$(stat -c '%u %a' -- "$folder" 2>/dev/null)" \
+  || die 2 "cannot read the socket's folder $folder"
+uid="$(id -u)"
+[[ "$owner_mode" == "$uid 700" ]] \
+  || die 2 "the socket's folder $folder must be uid $uid's with mode 700;" \
+    "it is uid ${owner_mode% *}'s with mode ${owner_mode#* }"
+
+if [[ -e "$SOCKET" || -L "$SOCKET" ]]; then
+  [[ -S "$SOCKET" && ! -L "$SOCKET" ]] || die 2 "$SOCKET exists and is not a socket"
+  rc=0
+  curl -q -s -o /dev/null --max-time 10 --noproxy '*' --unix-socket "$SOCKET" \
+    http://localhost/health || rc=$?
+  case "$rc" in
+    0) die 1 "a server already answers on $SOCKET" ;;
+    7)
+      rm -f -- "$SOCKET" || die 2 "cannot remove $SOCKET, which nobody listens on"
+      echo "serve-model.sh: removed $SOCKET, which nobody listens on" >&2
+      ;;
+    *)
+      die 1 "something accepted a connection on $SOCKET and did not answer" \
+        "(curl exit $rc); it is not replaced"
+      ;;
+  esac
+fi
+
+flags_file="$(mktemp)" || die 2 "cannot make a temporary file"
+trap 'rm -f -- "$flags_file"' EXIT
+call=(python -m chd_curator.service flags "$MODEL_ROLE" "$MODEL_ENTRY" "$WEIGHTS_DIR" "$SOCKET")
+if [[ -n "${MODEL_REGISTER:-}" ]]; then
+  call+=("$MODEL_REGISTER")
+fi
+rc=0
+singularity exec --cleanenv --bind "$WEIGHTS_DIR" "$IMAGE" "${call[@]}" > "$flags_file" || rc=$?
+(( rc == 0 )) || die 2 "the entry's flags were refused (exit $rc); nothing was started"
+mapfile -d '' -t flags < "$flags_file"
+(( ${#flags[@]} > 0 )) || die 2 "the entry's flags came back empty; nothing was started"
+rm -f -- "$flags_file"
+trap - EXIT
+
+launch=()
+if [[ -n "${NUMACTL:-}" ]]; then
+  read -ra numa <<< "$NUMACTL"
+  launch+=(numactl "${numa[@]}")
+fi
+if [[ -n "${CPUS:-}" ]]; then
+  launch+=(taskset -c "$CPUS")
+fi
+echo "serve-model.sh: starting $MODEL_ROLE/$MODEL_ENTRY on $SOCKET" >&2
+exec "${launch[@]}" singularity exec --cleanenv --bind "$WEIGHTS_DIR" "$IMAGE" \
+  llama-server "${flags[@]}"

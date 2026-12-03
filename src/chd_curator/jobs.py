@@ -1,12 +1,14 @@
 """The packaged job scripts, and the small helpers ``serve-and-ask.sh`` calls.
 
 ``workflow/jobs/`` holds three scripts that run a local model beside ``chd-curator ask``:
-``serve-and-ask.sh``, ``llama-build.sbatch`` and ``cluster-ask.sbatch``; and the two ends of the
-group's model service (``docs/model-service.md``): ``model-relay.py``, the forced command of a
-member's key on the node, and ``model-tunnel.py``, the local port on the member's machine.
-``chd-curator job-script <name>`` prints where a script is installed. The helpers below keep YAML
-parsing, port choice, the site's server flags and the local-usage sidecar out of bash; the script
-runs them as ``python -m chd_curator.jobs <helper> ...``.
+``serve-and-ask.sh``, ``llama-build.sbatch`` and ``cluster-ask.sbatch``; and the files of the
+group's model service (``docs/model-service.md``): ``serve-model.sh``, which checks a settings
+file and runs one register entry's server, ``model-service.service``, the systemd user unit that
+runs it, ``model-relay.py``, the forced command of a member's key on the node, and
+``model-tunnel.py``, the local port on the member's machine. ``chd-curator job-script <name>``
+prints where a file is installed. The helpers below keep YAML parsing, port choice, the site's
+server flags and the local-usage sidecar out of bash; ``serve-and-ask.sh`` runs them as
+``python -m chd_curator.jobs <helper> ...``.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ JOB_SCRIPTS: Final = (
     "serve-and-ask.sh",
     "llama-build.sbatch",
     "cluster-ask.sbatch",
+    "serve-model.sh",
+    "model-service.service",
     "model-relay.py",
     "model-tunnel.py",
 )

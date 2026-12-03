@@ -2180,17 +2180,19 @@ def job_script_command(
     name: str = typer.Argument(
         ...,
         help=(
-            "serve-and-ask.sh, llama-build.sbatch, cluster-ask.sbatch, model-relay.py or "
-            "model-tunnel.py."
+            "serve-and-ask.sh, llama-build.sbatch, cluster-ask.sbatch, serve-model.sh, "
+            "model-service.service, model-relay.py or model-tunnel.py."
         ),
     ),
 ) -> None:
     """Print the absolute path of a packaged job script.
 
-    The first three run a local model beside `ask` inside one task or one cluster job;
-    `model-relay.py` and `model-tunnel.py` are the two ends of the group's model service (the
-    node's forced command and a member's local port; docs/model-service.md). They ship as package
-    data; run one as `bash "$(chd-curator job-script serve-and-ask.sh)" ...` or
+    The first three run a local model beside `ask` inside one task or one cluster job; the
+    other four are the group's model service (docs/model-service.md): `serve-model.sh` and its
+    systemd user unit `model-service.service` run the server on the node, and `model-relay.py`
+    and `model-tunnel.py` are its two ends (the node's forced command and a member's local
+    port). They ship as package data; run one as
+    `bash "$(chd-curator job-script serve-and-ask.sh)" ...` or
     `python3 "$(chd-curator job-script model-tunnel.py)" ...` so nothing depends on its executable
     bit. An unknown name exits 2 and lists them all. Writes nothing, and no approval.
     """

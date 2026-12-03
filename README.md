@@ -1063,10 +1063,13 @@ job. Each script's header lists the environment variables it reads. No script na
 account or path: those come from `sbatch` options and the environment. `chd-curator job-script` writes
 nothing and no approval.
 
-The group's model service runs the screen's model on one node for everyone, and is reached through
-two more packaged scripts run with `python3`: `model-relay.py`, the forced command of a member's
-ssh key on the node, and `model-tunnel.py`, a local port on the member's machine whose every
-connection is one `ssh -T` session. [docs/model-service.md](docs/model-service.md) says how to use it.
+The group's model service runs the screen's model on one node for everyone. `serve-model.sh`
+checks a settings file and runs one register entry's server on a Unix socket, and
+`model-service.service` is the systemd user unit that runs it; members reach it through two more
+packaged scripts run with `python3`: `model-relay.py`, the forced command of a member's ssh key on
+the node, and `model-tunnel.py`, a local port on the member's machine whose every connection is one
+`ssh -T` session. [docs/model-service.md](docs/model-service.md) says how to use it and how to run
+it.
 
 ### Reporting a run
 
