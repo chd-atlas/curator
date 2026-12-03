@@ -1,0 +1,115 @@
+"""Is this llama.cpp server running the configuration the role's ``model_key`` records?
+
+``openai_compat`` stamps every answer with the role's ``model_key``, a hash of its settings,
+but sends only a model name, so any server at ``base_url`` would answer under that key.
+Before a run's first request, ``OpenAICompat.preflight`` reads the server's ``GET /props``
+(a llama.cpp endpoint) and refuses to send anything when ``identity_problems`` finds one.
+
+What llama-server b12246's ``/props`` reports (read from its source when this check was
+designed), and what each field is held to:
+
+- ``model_alias`` (the first ``--alias``) must be the role's ``model_key``: the service names
+  its server by the key, so this is the check that it is the server meant.
+- ``total_slots`` (``-np``) must be ``settings.slots``;
+  ``default_generation_settings.n_ctx`` (``-c`` ÷ ``-np``) must be ``settings.context_per_slot``.
+- ``build_info`` is ``b<build number>-<short commit>``. The published image is built from a
+  shallow clone, whose build number is not the release's (probably ``b1``), so only the commit
+  is checked: ``settings.engine.commit`` must start with it, and it must be 7 to 40 hex digits.
+- ``model_path`` (``-m``): its file name must end with the first pinned weight file's name
+  after its leading ``…`` (the register does not record the repository's prefix).
+
+Contracts refuse, never default: a field missing or of the wrong type is a problem, and so is
+a role setting the check needs and cannot read (it is reported as the role's, not compared
+with the server's). The weights' bytes are not checked here: ``chd_curator.service`` checks
+them against their pinned sizes and sha256 before it prints the server's flags.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any, Final
+
+from chd_curator.backends.base import BackendError
+from chd_curator.site import BackendSpec, model_key
+
+_BUILD: Final = re.compile(r"^b\d+-([0-9a-f]{7,40})$", re.ASCII)
+_COMMIT: Final = re.compile(r"[0-9a-f]{7,40}")
+_ELLIPSIS: Final = "…"
+
+
+def is_llama_cpp(spec: BackendSpec) -> bool:
+    """True when the role records a llama.cpp engine (``settings.engine.name``)."""
+    engine = spec.settings.get("engine")
+    return isinstance(engine, Mapping) and engine.get("name") == "llama.cpp"
+
+
+def props_url(base_url: str) -> str:
+    """``…/v1`` (one trailing ``/`` allowed) to ``…/props``; any other base is refused."""
+    base = base_url.removesuffix("/")
+    if not base.endswith("/v1"):
+        raise BackendError(
+            f"settings.base_url {base_url!r} does not end in /v1, so the server's /props "
+            "cannot be found"
+        )
+    return base.removesuffix("/v1") + "/props"
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 1 else None
+
+
+def identity_problems(props: Mapping[str, Any], spec: BackendSpec) -> list[str]:
+    """Each way ``props`` differs from what ``spec`` records, one sentence each; none: a match."""
+    settings = spec.settings
+    problems: list[str] = []
+
+    def compare(field: str, served: object, expected: object) -> None:
+        if served is None:
+            problems.append(f"{field} is missing")
+        elif type(served) is not type(expected) or served != expected:
+            problems.append(f"{field} is {served!r}, not {expected!r}")
+
+    compare("model_alias", props.get("model_alias"), model_key(spec))
+
+    slots = _count(settings.get("slots"))
+    if slots is None:
+        problems.append("the role's settings.slots is not an integer of at least 1")
+    else:
+        compare("total_slots", props.get("total_slots"), slots)
+
+    context = _count(settings.get("context_per_slot"))
+    generation = props.get("default_generation_settings")
+    if context is None:
+        problems.append("the role's settings.context_per_slot is not an integer of at least 1")
+    else:
+        served = generation.get("n_ctx") if isinstance(generation, Mapping) else None
+        compare("default_generation_settings.n_ctx", served, context)
+
+    engine = settings.get("engine")
+    commit = engine.get("commit") if isinstance(engine, Mapping) else None
+    build = props.get("build_info")
+    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        problems.append("the role's settings.engine.commit is not a git commit")
+    elif build is None:
+        problems.append("build_info is missing")
+    else:
+        found = _BUILD.fullmatch(build) if isinstance(build, str) else None
+        if found is None:
+            problems.append(f"build_info is {build!r}, not b<build>-<commit>")
+        elif not commit.startswith(found.group(1)):
+            problems.append(f"build_info is {build!r}, not commit {commit}")
+
+    weights = settings.get("weights")
+    files = weights.get("files") if isinstance(weights, Mapping) else None
+    first = files[0] if isinstance(files, list) and files else None
+    name = first.get("name") if isinstance(first, Mapping) else None
+    tail = name.removeprefix(_ELLIPSIS) if isinstance(name, str) else ""
+    path = props.get("model_path")
+    if not tail:
+        problems.append("the role's settings.weights.files names no first weight file")
+    elif path is None:
+        problems.append("model_path is missing")
+    elif not isinstance(path, str) or not path.rsplit("/", 1)[-1].endswith(tail):
+        problems.append(f"model_path is {path!r}, not the pinned weight file {name!r}")
+    return problems

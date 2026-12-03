@@ -24,6 +24,9 @@ _ERROR_CHARS: Final = 300
 
 # (url, headers, body, timeout seconds) -> (status, response headers, response body)
 Post = Callable[[str, Mapping[str, str], bytes, float], tuple[int, Mapping[str, str], bytes]]
+# (url, headers, timeout seconds) -> (status, response headers, response body)
+Get = Callable[[str, Mapping[str, str], float], tuple[int, Mapping[str, str], bytes]]
+Reply = tuple[int, Mapping[str, str], bytes]
 Clock = Callable[[], float]
 
 
@@ -74,16 +77,22 @@ class NoRedirect(request.HTTPRedirectHandler):
 _OPENER: Final = request.build_opener(NoRedirect)
 
 
-def urllib_post(
-    url: str, headers: Mapping[str, str], body: bytes, timeout: float
-) -> tuple[int, Mapping[str, str], bytes]:
-    """The default transport. An HTTP error status is returned, not raised."""
-    req = request.Request(url, data=body, headers=dict(headers), method="POST")
+def _exchange(req: request.Request, timeout: float) -> Reply:
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
             return resp.status, dict(resp.headers), resp.read()
     except error.HTTPError as exc:
         return exc.code, dict(exc.headers), exc.read()
+
+
+def urllib_post(url: str, headers: Mapping[str, str], body: bytes, timeout: float) -> Reply:
+    """The default transport. An HTTP error status is returned, not raised."""
+    return _exchange(request.Request(url, data=body, headers=dict(headers), method="POST"), timeout)
+
+
+def urllib_get(url: str, headers: Mapping[str, str], timeout: float) -> Reply:
+    """The default GET transport, through the same opener: no redirect is followed either."""
+    return _exchange(request.Request(url, headers=dict(headers), method="GET"), timeout)
 
 
 def timeout_of(spec: BackendSpec) -> float:
@@ -120,8 +129,27 @@ def call(
 ) -> dict[str, Any]:
     """POST ``body`` as JSON and return the parsed 2xx reply, or raise the right error."""
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    return _json_reply(lambda: post(url, headers, payload, timeout), secret, who)
+
+
+def fetch_json(
+    get: Get,
+    url: str,
+    headers: Mapping[str, str],
+    timeout: float,
+    secret: str | None,
+    who: str,
+) -> dict[str, Any]:
+    """GET ``url`` and return the parsed 2xx reply, or raise the error ``call`` would."""
+    return _json_reply(lambda: get(url, headers, timeout), secret, who)
+
+
+def _json_reply(send: Callable[[], Reply], secret: str | None, who: str) -> dict[str, Any]:
+    """The one status rule of ``call`` and ``fetch_json``: no reply (OSError, a timeout), 429
+    and 5xx are transient; 401 and 403 a configuration error; any other non-2xx, or a 2xx that
+    is not a JSON object, a backend error."""
     try:
-        status, _headers, raw = post(url, headers, payload, timeout)
+        status, _headers, raw = send()
     except (OSError, TimeoutError, http.client.HTTPException) as exc:
         raise TransientError(f"{who}: {type(exc).__name__} reaching the server") from None
     if status == 429 or status >= 500:

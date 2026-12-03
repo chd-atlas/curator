@@ -1,18 +1,25 @@
 """A stand-in for ``llama-server``: stdlib HTTP, no model, no network beyond localhost.
 
-Run as ``llama_server.py --host 127.0.0.1 --port N [any other llama-server flag, ignored]``.
-The tests reach it through a wrapper named ``llama-server`` that ``exec``s the test interpreter
-(PATH's ``python3`` is 3.9), so the process the script under test starts IS this process.
+Run as ``llama_server.py --host 127.0.0.1 --port N [any other llama-server flag]``, or with
+``--host <path>.sock`` to listen on that Unix socket instead (no port; the caller owns the path
+and the stub unlinks nothing). The tests reach it through a wrapper named ``llama-server`` that
+``exec``s the test interpreter (PATH's ``python3`` is 3.9), so the process the script under test
+starts IS this process.
 
-Serves ``GET /health`` (503 for ``STUB_HEALTH_503`` polls, then 200) and
+Serves ``GET /health`` (503 for ``STUB_HEALTH_503`` polls, then 200), ``GET /props`` (the
+identity fields llama-server b12246 reports, from the flags it was given: ``model_alias``
+``--alias`` or ``stub``, ``total_slots`` ``-np`` or 1, ``default_generation_settings.n_ctx``
+``-c`` ÷ ``-np``, ``model_path`` ``-m`` or empty, ``build_info`` ``STUB_BUILD_INFO`` or
+``b1-78ffbaa``; 503 while the same polls remain, each GET of either path counting as one) and
 ``POST /v1/chat/completions`` (one scripted triage answer per request, for the PMID it finds in
-the user message; nothing else is echoed). Environment:
+the user message; nothing else is echoed). Every other flag is ignored. Environment:
 
 - ``STUB_MODE``: ``ok`` (default); ``exit_at_once`` (prints the load error and exits 3 before it
   listens: the benchmark's ``--no-mmap`` spelling error); ``die_while_loading`` (listens, answers
   503, then exits 3 after 0.4 s: a server that dies while loading); ``ignore_term`` (``ok`` but
   SIGTERM is ignored, so only SIGKILL stops it).
-- ``STUB_HEALTH_503``: how many ``/health`` polls answer 503 first (default 0).
+- ``STUB_HEALTH_503``: how many ``/health`` or ``/props`` polls answer 503 first (default 0).
+- ``STUB_BUILD_INFO``: the ``build_info`` ``/props`` reports (default ``b1-78ffbaa``).
 - ``STUB_DELAY``: seconds each chat request waits before it answers (default 0).
 - The stub exits by itself after ``STUB_LIFETIME`` seconds (default 120), so a test that dies
   before stopping it leaves no server behind for long.
@@ -30,6 +37,7 @@ import json
 import os
 import re
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -56,12 +64,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         global _polls
-        if self.path != "/health":
+        if self.path not in ("/health", "/props"):
             self._send(404, {"error": "no such path"})
             return
         with _lock:
             _polls += 1
             loading = MODE == "die_while_loading" or _polls <= HEALTH_503
+        if self.path == "/props" and not loading:
+            self._send(200, _props())
+            return
         self._send(503 if loading else 200, {"status": "loading model" if loading else "ok"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -101,6 +112,21 @@ def _arg(name: str, default: str) -> str:
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
+def _props() -> dict[str, Any]:
+    slots = int(_arg("-np", "1"))
+    return {
+        "model_alias": _arg("--alias", "stub"),
+        "total_slots": slots,
+        "default_generation_settings": {"n_ctx": int(_arg("-c", "0")) // slots},
+        "model_path": _arg("-m", ""),
+        "build_info": os.environ.get("STUB_BUILD_INFO", "b1-78ffbaa"),
+    }
+
+
+class _UnixServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
 def main() -> None:
     for var, value in (("STUB_PIDFILE", str(os.getpid())), ("STUB_ARGS_FILE", " ".join(sys.argv))):
         path = os.environ.get(var)
@@ -113,7 +139,12 @@ def main() -> None:
     if MODE == "ignore_term":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     threading.Timer(float(os.environ.get("STUB_LIFETIME", "120")), lambda: os._exit(0)).start()
-    server = ThreadingHTTPServer((_arg("--host", "127.0.0.1"), int(_arg("--port", "0"))), Handler)
+    host = _arg("--host", "127.0.0.1")
+    server: socketserver.BaseServer
+    if host.endswith(".sock"):
+        server = _UnixServer(host, Handler)
+    else:
+        server = ThreadingHTTPServer((host, int(_arg("--port", "0"))), Handler)
     if MODE == "die_while_loading":
 
         def die() -> None:
