@@ -155,7 +155,9 @@ def kit(tmp_path: Path) -> Iterator[Kit]:
         "FAKE_SINGULARITY_LOG": str(tmp_path / "singularity.log"),
         "STUB_PIDFILE": str(tmp_path / "stub.pid"),
         "STUB_LIFETIME": "60",
+        "HOME": str(tmp_path / "home"),  # the launcher looks in it: never the real one
     }
+    env.pop("XDG_CONFIG_HOME", None)
     for name in (*settings, "CPUS", "NUMACTL"):
         env.pop(name, None)
     entry = find_entry(ROLE, NAME, load_register(register))
@@ -293,6 +295,43 @@ def test_a_variable_cleanenv_would_still_pass_starts_nothing(
     assert done.returncode == 2, done.stderr
     assert f"{prefix}LLAMA_ARG_CTX_SIZE" in done.stderr
     assert not kit.log.exists() and not kit.pidfile.exists()
+
+
+@pytest.mark.parametrize("where", ["home", "xdg"])
+def test_a_llama_cpp_config_file_is_refused(kit: Kit, where: str) -> None:
+    """llama.cpp applies ``config.ini`` from ``${XDG_CONFIG_HOME:-$HOME/.config}/llama.cpp``
+    before the environment and the command line, and singularity binds the account's home even
+    under ``--cleanenv`` (which keeps ``HOME``), so such a file would set whatever the command
+    line leaves unset while the answers keep the entry's model key. Both places are checked: the
+    ``$HOME/.config`` one is read when ``XDG_CONFIG_HOME`` is unset, and the XDG one when set."""
+    home = kit.tmp / "home"
+    xdg = kit.tmp / "xdg"
+    folder = (home / ".config") if where == "home" else xdg
+    if where == "xdg":
+        kit.env["XDG_CONFIG_HOME"] = str(xdg)
+    (folder / "llama.cpp").mkdir(parents=True)
+    config = folder / "llama.cpp" / "config.ini"
+    config.write_text("[*]\nthreads-batch = 3\n")
+    done = _run(kit)
+    assert done.returncode == 2, done.stderr
+    assert str(config) in done.stderr
+    assert not kit.log.exists() and not kit.pidfile.exists()
+
+
+def test_only_an_exported_singularityenv_variable_is_refused(kit: Kit) -> None:
+    """A variable set in the settings file without ``export`` never reaches singularity, so it is
+    not refused (the loop used to list shell variables too); the same one exported is."""
+    kit.env_file.write_text(kit.env_file.read_text() + "SINGULARITYENV_X=1\n")
+    proc = _start(kit)
+    _props(kit, proc)  # started: no refusal
+    kit.env_file.write_text(kit.env_file.read_text() + "export SINGULARITYENV_X\n")
+    proc.kill()
+    proc.wait()
+    kit.log.unlink()
+    done = _run(kit)
+    assert done.returncode == 2, done.stderr
+    assert "SINGULARITYENV_X" in done.stderr
+    assert not kit.log.exists()
 
 
 @pytest.mark.parametrize("given", ["nothing", "a missing file", "a relative name"])

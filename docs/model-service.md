@@ -235,7 +235,7 @@ Before anything starts, the launcher refuses with exit 2, a configuration error:
 not given as an absolute path (the unit gives one), a missing setting, a tool it needs missing from
 `PATH` (`curl`, `singularity`, `sha256sum`, `stat`; `taskset` with `CPUS`, `numactl` with
 `NUMACTL`), a socket folder that is not the account's or not mode 700, a file at the socket's path
-that is not a socket, a curl that cannot run the socket check (too old for `--unix-socket`, say),
+that is not a socket, a llama.cpp `config.ini` in the account's home, a curl that cannot run the socket check (too old for `--unix-socket`, say),
 and an entry that `python -m chd_curator.service` refuses. That step checks the entry's flags
 first, so a configuration error is reported at once, and then its weight files, read in full at
 every start (about 155 GB for run 3's entry): a file whose size or sha256 differs from its pin is
@@ -253,7 +253,12 @@ with `singularity exec --cleanenv`, which runs `llama-server`. `--cleanenv` pass
 beyond the short list singularity always passes (`TERM` and the proxy variables such as
 `http_proxy`) and any variable named `SINGULARITYENV_…` (or `APPTAINERENV_…`), which it hands on
 under the name after the prefix. The launcher refuses (exit 2) to start while a `SINGULARITYENV_…`
-or `APPTAINERENV_…` variable is set.
+or `APPTAINERENV_…` variable is exported (one set in the settings file without `export` never
+reaches singularity, and is not refused). It also refuses while `$HOME/.config/llama.cpp/config.ini`
+exists, or `$XDG_CONFIG_HOME/llama.cpp/config.ini` when the launcher's own environment sets
+`XDG_CONFIG_HOME`: llama.cpp reads such a file before the environment and the command line, and
+singularity binds the account's home, so it would set whatever the flags leave unset (thread,
+cache and logging options, an API key) while the answers keep the entry's model key. Remove it.
 
 ### The unit
 

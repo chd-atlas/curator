@@ -63,11 +63,27 @@ source "$env_file" || die 2 "cannot read the settings file $env_file"
 for name in MODEL_ROLE MODEL_ENTRY WEIGHTS_DIR IMAGE IMAGE_SHA256 SOCKET; do
   [[ -n "${!name:-}" ]] || die 2 "$env_file does not set $name"
 done
-# --cleanenv still hands the container each SINGULARITYENV_X (and, under apptainer,
-# APPTAINERENV_X) as X, so such a variable could reach the server: none may be set. Bash's own
-# expansion lists them; `compgen` is missing from a bash built without programmable completion.
+# --cleanenv still hands the container each exported SINGULARITYENV_X (and, under apptainer,
+# APPTAINERENV_X) as X, so such a variable could reach the server: none may be exported. Bash's own
+# expansion lists the names; `compgen` is missing from a bash built without programmable
+# completion. The expansion also lists shell variables set without `export` (in the settings
+# file, say), which singularity never sees: only the export attribute in `declare -p` counts.
 for name in "${!SINGULARITYENV_@}" "${!APPTAINERENV_@}"; do
-  die 2 "$name is set; --cleanenv would pass it to the server"
+  read -r _ attributes _ <<< "$(declare -p "$name")"
+  [[ "$attributes" == -*x* ]] || continue
+  die 2 "$name is exported; --cleanenv would pass it to the server"
+done
+# llama.cpp applies a config.ini before the environment and the command line, and singularity binds
+# the account's home even under --cleanenv (which keeps HOME, and drops XDG_CONFIG_HOME): such a
+# file would set what the flags leave unset while the answers keep the entry's model key. Both
+# places llama.cpp looks in for a user are checked: XDG_CONFIG_HOME, when this script's own
+# environment sets it, and HOME's .config. A HOME that is not set cannot be checked: refused.
+[[ -n "${HOME:-}" ]] || die 2 "HOME is not set, so llama.cpp's config file cannot be looked for"
+for config in "$HOME/.config/llama.cpp/config.ini" \
+  ${XDG_CONFIG_HOME:+"$XDG_CONFIG_HOME/llama.cpp/config.ini"}; do
+  if [[ -e "$config" || -L "$config" ]]; then
+    die 2 "llama.cpp would read $config before the command line; remove it"
+  fi
 done
 # Every tool it may need, before anything runs: curl runs only once a socket file is left behind
 # (after a crash), and taskset and numactl only when CPUS or NUMACTL asks for them.
