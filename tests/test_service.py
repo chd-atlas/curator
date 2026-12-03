@@ -50,7 +50,13 @@ OWNED = [
     "--model-url",
     "-dr",
     "--docker-repo",
+    "--slot-save-path",
 ]
+VERBOSE = ["-v", "--verbose", "--log-verbose", "-lv", "--verbosity", "--log-verbosity",
+           "--log-file", "--log-prompts-dir"]  # fmt: skip
+# b12246 reads `_` as `-` in a word that starts with `--` (common/arg.cpp, before its lookup).
+UNDERSCORED = ["--log_file", "--log_verbosity", "--log_prompts_dir", "--api_key", "--ctx_size",
+               "--slot_save_path"]  # fmt: skip
 ARGS = ["--load-mode", "none", "--reasoning", "on", "--reasoning-budget", "2048"]
 
 
@@ -71,9 +77,10 @@ def test_flags_for_run_3s_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     ]  # fmt: skip
 
 
-def test_the_equals_forms_are_accepted() -> None:
-    entry = _with(server_args=["--load-mode=none", "--reasoning=off"])
-    assert "--load-mode=none" in service_flags(entry, Path("/m.gguf"), SOCK)
+def test_a_value_holding_an_equals_sign_is_kept() -> None:
+    """Only an option word may not hold ``=``; a value may (``--override-kv KEY=TYPE:VALUE``)."""
+    entry = _with(server_args=[*ARGS, "--override-kv", "a.b=bool:false"])
+    assert service_flags(entry, Path("/m.gguf"), SOCK)[14:16] == ["--override-kv", "a.b=bool:false"]
 
 
 def _refused(cause: str, entry: Any, sock: Path = SOCK) -> tuple[Any, Path, str]:
@@ -93,10 +100,17 @@ def _refused(cause: str, entry: Any, sock: Path = SOCK) -> tuple[Any, Path, str]
         _refused("--reasoning", _with(server_args=["--load-mode", "none", "--reasoning", "auto"])),
         _refused("--reasoning", _with(server_args=["--load-mode", "none"])),
         *(_refused(flag, _with(server_args=[*ARGS, flag, "x"])) for flag in OWNED),
-        _refused("--port", _with(server_args=[*ARGS, "--port=80"])),
+        *(_refused(flag, _with(server_args=[*ARGS, flag, "1"])) for flag in VERBOSE),
+        *(_refused(flag, _with(server_args=[*ARGS, flag, "1"])) for flag in UNDERSCORED),
+        # b12246 looks each word up whole, so it refuses an option written with `=` at start
         *(
-            _refused(flag, _with(server_args=[*ARGS, flag]))
-            for flag in ["-v", "--verbose", "--log-verbose", "-lv", "--log-verbosity", "--log-file"]
+            _refused(f"'{word}'.*next word", _with(server_args=args))
+            for word, args in [
+                ("--load-mode=none", ["--load-mode=none", "--reasoning", "on"]),
+                ("--reasoning=off", ["--load-mode", "none", "--reasoning=off"]),
+                ("--port=80", [*ARGS, "--port=80"]),
+                ("-c=5", [*ARGS, "-c=5"]),
+            ]
         ),
         _refused(".sock", RUN3, Path("/s/model.socket")),
         _refused("107", RUN3, Path("/" + "a" * 110 + ".sock")),
@@ -193,6 +207,40 @@ def test_main_prints_nul_separated_flags_and_exits_0(
     assert out.split("\0") == service_flags(
         find_entry("triage-screen", RUN3.name, load_register(reg)), files[0], SOCK
     )
+
+
+def test_a_refused_entry_is_refused_before_its_weights_are_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The flags are checked first: reading the weights takes minutes (`sha256sum` took 225 s
+    over run 3's on the node), and a folder that does not exist must not hide a configuration
+    error behind a retry."""
+    entry, d, _ = _weights(tmp_path)
+    reg = _register_file(tmp_path, _with(weights=entry.backend["settings"]["weights"],
+                                         server_args=[*ARGS, "--port", "80"]))  # fmt: skip
+    code = main(["flags", "triage-screen", RUN3.name, str(d / "absent"), str(SOCK), str(reg)])
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (2, "")
+    assert "holds --port" in captured.err
+
+
+@pytest.mark.parametrize("what", ["the folder", "a file"])
+def test_weights_that_cannot_be_read_exit_3(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], what: str
+) -> None:
+    """3, not 2: a share not mounted yet or a read error may pass, so the launcher retries it
+    (its exit 1); a file that differs from its pin does not (2, below)."""
+    entry, d, files = _weights(tmp_path)
+    reg = _register_file(tmp_path, entry)
+    folder = d / "absent" if what == "the folder" else d
+    files[1].chmod(0)
+    try:
+        code = main(["flags", "triage-screen", RUN3.name, str(folder), str(SOCK), str(reg)])
+    finally:
+        files[1].chmod(0o600)
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (3, "")
+    assert captured.err.startswith("error: cannot read ")
 
 
 def test_main_refusal_exits_2_with_nothing_on_stdout(

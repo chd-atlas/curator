@@ -7,8 +7,15 @@ slots, context, ``server_args``), never a value taken from the machine, and it f
 weights against the entry's pinned sizes and sha256, because a different file under the same
 name would run a different model under the qualified key. Contracts refuse, never default.
 
+The entry's flags are checked before the weights are read (minutes for run 3's), so a
+configuration error is reported at once. The command exits 2 on a refusal, and 3 when the
+weights folder or a weight file cannot be read (a share not mounted yet, an I/O error), which
+may pass: the launcher retries that one and never a mismatch.
+
 The server listens only on a Unix socket, with no web UI, no ``/slots`` and no ``--api-key``.
-The ``--load-mode none`` and ``--reasoning on|off`` rules mirror ``serve-and-ask.sh``.
+The ``--load-mode none`` and ``--reasoning on|off`` rules are ``serve-and-ask.sh``'s, with one
+difference: here each must be two words. b12246 looks each word up whole, so it refuses
+``--load-mode=none`` at start, which ``serve-and-ask.sh`` still accepts.
 """
 
 from __future__ import annotations
@@ -23,8 +30,9 @@ from chd_curator.jobs import server_args_words
 from chd_curator.register import Entry, RegisterError, find_entry, load_register
 from chd_curator.site import SiteError
 
-# Flags the service sets itself: an entry may not carry them.
-# Every spelling in llama.cpp b12246's option table (common_arg.cpp).
+# Flags the service sets itself or keeps off: an entry may not carry them. Every spelling in
+# llama.cpp b12246's option table (common/arg.cpp); its parser also reads `_` as `-` in a word
+# that starts with `--` (`--api_key`), which _flag_of does too.
 _OWNED: Final = frozenset(
     [
         "-m",
@@ -57,11 +65,21 @@ _OWNED: Final = frozenset(
         "--model-url",
         "-dr",
         "--docker-repo",
+        "--slot-save-path",
     ]
 )
-# Flags that could send request text to a log.
+# Flags that could send request text to a log (--log-prompts-dir writes every prompt to a file).
 _VERBOSE: Final = frozenset(
-    ["-v", "--verbose", "--log-verbose", "-lv", "--log-verbosity", "--log-file"]
+    [
+        "-v",
+        "--verbose",
+        "--log-verbose",
+        "-lv",
+        "--verbosity",
+        "--log-verbosity",
+        "--log-file",
+        "--log-prompts-dir",
+    ]
 )
 _SOCKET_MAX_BYTES: Final = 107
 _CHUNK: Final = 16 * 1024 * 1024
@@ -72,6 +90,10 @@ class ServiceError(Exception):
     """An entry or a weights directory the service cannot run truthfully."""
 
 
+class WeightsUnreadable(ServiceError):
+    """The weights folder or a weight file could not be read (an ``OSError``): not a mismatch."""
+
+
 def _setting(entry: Entry, key: str) -> int:
     value = entry.backend.get("settings", {}).get(key)
     if type(value) is not int or value < 1:
@@ -80,7 +102,8 @@ def _setting(entry: Entry, key: str) -> int:
 
 
 def _flag_of(word: str) -> str:
-    return word.split("=", 1)[0]
+    """``word`` as b12246 looks it up: ``_`` read as ``-`` when it starts with ``--``."""
+    return word.replace("_", "-") if word.startswith("--") else word
 
 
 def weight_files(entry: Entry, weights_dir: Path) -> list[Path]:
@@ -95,7 +118,7 @@ def weight_files(entry: Entry, weights_dir: Path) -> list[Path]:
     try:
         present = sorted(p for p in weights_dir.iterdir() if p.is_file())
     except OSError as exc:
-        raise ServiceError(f"cannot read the weights directory {weights_dir}: {exc}") from None
+        raise WeightsUnreadable(f"cannot read the weights directory {weights_dir}: {exc}") from None
     found: list[Path] = []
     for item in pinned:
         name = item.get("name") if isinstance(item, dict) else None
@@ -135,17 +158,15 @@ def verify_weights(entry: Entry, weights_dir: Path) -> Path:
             if _sha256(path) != sha:
                 raise ServiceError(f"{path.name} does not match its pinned sha256")
         except OSError as exc:
-            raise ServiceError(f"cannot read {path}: {exc}") from None
+            raise WeightsUnreadable(f"cannot read {path}: {exc}") from None
     return files[0]
 
 
 def _has_pair(words: list[str], flag: str, values: tuple[str, ...]) -> bool:
-    for i, word in enumerate(words):
-        if word == flag and i + 1 < len(words) and words[i + 1] in values:
-            return True
-        if word.startswith(flag + "=") and word[len(flag) + 1 :] in values:
-            return True
-    return False
+    return any(
+        word == flag and i + 1 < len(words) and words[i + 1] in values
+        for i, word in enumerate(words)
+    )
 
 
 def service_flags(entry: Entry, model: Path, socket: Path) -> list[str]:
@@ -159,6 +180,13 @@ def service_flags(entry: Entry, model: Path, socket: Path) -> list[str]:
         )
     except SiteError as exc:
         raise ServiceError(str(exc)) from None
+    for word in words:
+        # b12246 looks each word up whole, so `--load-mode=none` is an unknown option to it.
+        if word.startswith("-") and "=" in word:
+            raise ServiceError(
+                f"entry {entry.name!r}: server_args holds {word!r}; llama.cpp takes an option's "
+                "value as the next word, never after '='"
+            )
     if not _has_pair(words, "--load-mode", ("none",)):
         raise ServiceError(f"entry {entry.name!r}: server_args must hold '--load-mode none'")
     if not _has_pair(words, "--reasoning", ("on", "off")):
@@ -168,13 +196,14 @@ def service_flags(entry: Entry, model: Path, socket: Path) -> list[str]:
         )
     for word in words:
         flag = _flag_of(word)
+        held = word if flag == word else f"{word} (llama.cpp reads {flag})"
         if flag in _OWNED:
             raise ServiceError(
-                f"entry {entry.name!r}: server_args holds {flag}, which the service sets"
+                f"entry {entry.name!r}: server_args holds {held}, which only the service sets"
             )
         if flag in _VERBOSE:
             raise ServiceError(
-                f"entry {entry.name!r}: server_args holds {flag}; no request text may reach a log"
+                f"entry {entry.name!r}: server_args holds {held}; no request text may reach a log"
             )
     sock = str(socket)
     if not sock.endswith(".sock"):
@@ -200,8 +229,12 @@ def main(argv: list[str]) -> int:
             try:
                 register = load_register(Path(rest[0]) if rest else None)
                 entry = find_entry(role, ref, register)
+                service_flags(entry, Path(weights_dir), Path(socket))  # refuse before reading
                 model = verify_weights(entry, Path(weights_dir))
                 flags = service_flags(entry, model, Path(socket))
+            except WeightsUnreadable as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 3
             except (ServiceError, SiteError, RegisterError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
