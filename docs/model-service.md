@@ -33,10 +33,12 @@ restrict,command="python3 <home>/model-service/model-relay.py <socket>" ssh-ed25
 ```
 
 `restrict` without `port-forwarding` leaves the key no forward of any kind (local, reverse or to a
-socket), no shell and no file; `command=` makes the relay the only thing it runs, whatever you ask
-for. The relay joins your ssh session to the server's socket. Removing the line refuses the key
-from the next ssh connection on (one already open, see `ControlPersist` below, lasts until it
-closes); the server does not restart.
+socket), no terminal and no agent or X11; `command=` makes the relay the only thing it runs
+whatever you ask for, so no shell and no file transfer. The relay joins your ssh session to the
+server's socket. Removing the line refuses the key from the next ssh connection on (one already
+open, see `ControlPersist` below, lasts until it closes); the server does not restart. This is
+sshd's documented behaviour (sshd(8), its `authorized_keys` options); it has not been measured
+against the node.
 
 ### The ssh alias
 

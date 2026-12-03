@@ -4,9 +4,10 @@
 Usage: ``python3 model-relay.py SOCKET``. It is never run by hand. The service account's
 ``authorized_keys`` gives each member's key the line ``restrict,command="python3
 <home>/model-service/model-relay.py <socket>"``: ``restrict`` with no ``port-forwarding`` leaves the
-key no forward of any kind, no shell and no file, and ``command=`` makes this relay the only thing
-the key can run, whatever the member asks for. ssh's own channel carries the bytes; the member's
-``model-tunnel.py`` is the other end.
+key no forward of any kind (local, reverse or to a socket), no terminal and no agent or X11, and
+``command=`` makes this relay the only thing the key can run whatever the member asks for, so no
+shell and no file transfer (sshd(8), ``authorized_keys`` options; not measured on the node). ssh's
+own channel carries the bytes; the member's ``model-tunnel.py`` is the other end.
 
 The relay connects to the server's Unix socket and copies stdin to the socket and the socket to
 stdout, a thread per direction. When stdin ends it shuts the socket's sending side, so a server that
