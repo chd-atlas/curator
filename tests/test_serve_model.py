@@ -320,8 +320,9 @@ def test_a_changed_image_starts_nothing(kit: Kit) -> None:
 @pytest.mark.parametrize("folder", ["missing", "mode 000"])
 def test_a_weights_folder_that_cannot_be_read_is_retried(kit: Kit, folder: str) -> None:
     """Exit 1, which the unit restarts: at boot, or after a power cut, the share may not be
-    mounted yet. Without this check singularity's own error (a bind source missing) or the
-    flags step's would be exit 2, and the service would wait for the operator for good."""
+    mounted yet. Without this check a missing folder under real singularity fails the bind
+    (exit 2, no restart); an unreadable one already gives exit 3, so exit 1, through service.py,
+    and the check buys an earlier refusal and a clearer message there."""
     if folder == "missing":
         _write_env(kit, WEIGHTS_DIR=str(kit.tmp / "absent"))
     else:
@@ -566,6 +567,18 @@ def test_the_doc_keeps_the_image_off_the_share() -> None:
     account's home, and it is pulled by digest, never by a tag that can move."""
     doc = DOC.read_text()
     assert not [line for line in doc.splitlines() if "curator-llama" in line and "<share>" in line]
+    layout = doc.split("```text\n<home>/model-service/", 1)[1].split("```", 1)[0]
+    folder = "<home>/model-service/"
+    entries = {}
+    for line in layout.splitlines():
+        if line and not line[0].isspace():
+            folder = line.split()[0]
+        elif line.split():
+            entries[line.split()[0]] = folder
+    assert entries["curator-llama.sif"] == "<home>/model-service/"
+    assert entries["weights/"] == "<share>/<svc>/"
+    assert "@sha256:sha256:" not in doc
+    assert "the hex after `@sha256:`" in doc
     assert "\nIMAGE=<home>/model-service/curator-llama.sif\n" in doc
     assert (
         "singularity pull <home>/model-service/curator-llama.sif "

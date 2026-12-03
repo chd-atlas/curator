@@ -185,10 +185,11 @@ chmod 700 serve-model.sh
 
 The image is a program the service runs, so it stays in the account's home on the node's local
 disk, never on the share: root on any machine that mounts the share could replace a file there
-between the launcher's sha256 check and singularity's start. `<digest>` is the registry digest
-(`sha256:…`) of the image release to run, which the tag build of this repository's image workflow
-prints (its step "Push and print the digests"); a pull by digest fetches that image even after a
-tag moves. The `.sif` file's own sha256, which `sha256sum` prints, is a different number: it is the
+between the launcher's sha256 check and singularity's start. `<digest>` is
+the hex after `@sha256:` in the reference of the image release to run, which the tag build of this
+repository's image workflow prints (its step "Push and print the digests"); a pull by digest
+fetches that image even after a tag moves. The `.sif` file's own sha256, which `sha256sum` prints,
+is a different number: it is the
 one `IMAGE_SHA256` holds.
 
 The three files are copied out of the image the service runs, so they are the same curator
