@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The node end of a member's model-service key: stdin and stdout, joined to the model's socket.
 
-Usage: ``python3 model-relay.py SOCKET``. It is never run by hand. The service account's
-``authorized_keys`` gives each member's key the line ``restrict,command="python3
-<home>/model-service/model-relay.py <socket>"``: ``restrict`` with no ``port-forwarding`` leaves the
+Usage: ``/usr/bin/python3 model-relay.py SOCKET``. It is never run by hand. The service account's
+``authorized_keys`` gives each member's key the line ``restrict,command="/usr/bin/python3
+<home>/model-service/model-relay.py <socket>"``, naming the interpreter by its absolute path so
+neither ``PATH`` nor a module system chooses it: ``restrict`` with no ``port-forwarding`` leaves the
 key no forward of any kind (local, reverse or to a socket), no terminal and no agent or X11, and
 ``command=`` makes this relay the only thing the key can run whatever the member asks for, so no
 shell and no file transfer (sshd(8), ``authorized_keys`` options; not measured on the node). ssh's

@@ -250,7 +250,7 @@ def test_the_launcher_starts_the_entrys_server_on_the_socket(kit: Kit) -> None:
     assert props["model_alias"] == kit.entry.model_key
     assert props["total_slots"] == 4 and props["default_generation_settings"]["n_ctx"] == 8192
     assert props["model_path"] == str(kit.files[0])
-    assert int(kit.pidfile.read_text()) == proc.pid  # exec throughout: the unit's process IS it
+    assert int(kit.pidfile.read_text()) == proc.pid  # exec throughout (the fake singularity too)
     image = ["exec", "--cleanenv", "--bind", str(kit.weights), str(kit.image)]
     flags = service_flags(kit.entry, kit.files[0], kit.sock)
     assert flags[-1] == "--no-slots"  # the last flag has no NUL after it, and still arrives
@@ -275,10 +275,19 @@ def test_a_missing_setting_starts_nothing(kit: Kit, name: str, value: str | None
     assert not kit.log.exists() and not kit.pidfile.exists()
 
 
+@pytest.mark.parametrize("compgen", ["with compgen", "without compgen"])
 @pytest.mark.parametrize("prefix", ["SINGULARITYENV_", "APPTAINERENV_"])
-def test_a_variable_cleanenv_would_still_pass_starts_nothing(kit: Kit, prefix: str) -> None:
+def test_a_variable_cleanenv_would_still_pass_starts_nothing(
+    kit: Kit, prefix: str, compgen: str
+) -> None:
     """``--cleanenv`` still hands the container every ``SINGULARITYENV_X`` as ``X`` (apptainer
-    reads ``APPTAINERENV_`` too), so ``LLAMA_ARG_CTX_SIZE`` could reach the server that way."""
+    reads ``APPTAINERENV_`` too), so ``LLAMA_ARG_CTX_SIZE`` could reach the server that way. A
+    bash built without programmable completion has no ``compgen`` (played here by disabling it
+    through ``BASH_ENV``), so the guard must not rely on it: a failed ``$(compgen -e)`` in a
+    ``for`` list is an empty list, not an error, even under ``set -e``."""
+    if compgen == "without compgen":
+        (kit.tmp / "no-compgen.sh").write_text("enable -n compgen\n")
+        kit.env["BASH_ENV"] = str(kit.tmp / "no-compgen.sh")
     kit.env[prefix + "LLAMA_ARG_CTX_SIZE"] = "999"
     done = _run(kit)
     assert done.returncode == 2, done.stderr
@@ -306,6 +315,37 @@ def test_a_changed_image_starts_nothing(kit: Kit) -> None:
     assert done.returncode == 1, done.stderr
     assert f"the image {kit.image} has sha256" in done.stderr
     assert not kit.log.exists() and not kit.pidfile.exists()
+
+
+@pytest.mark.parametrize("folder", ["missing", "mode 000"])
+def test_a_weights_folder_that_cannot_be_read_is_retried(kit: Kit, folder: str) -> None:
+    """Exit 1, which the unit restarts: at boot, or after a power cut, the share may not be
+    mounted yet. Without this check singularity's own error (a bind source missing) or the
+    flags step's would be exit 2, and the service would wait for the operator for good."""
+    if folder == "missing":
+        _write_env(kit, WEIGHTS_DIR=str(kit.tmp / "absent"))
+    else:
+        kit.weights.chmod(0)
+    try:
+        done = _run(kit)
+    finally:
+        kit.weights.chmod(0o700)
+    assert done.returncode == 1, done.stderr
+    assert "cannot read the weights folder" in done.stderr
+    assert not kit.log.exists() and not kit.pidfile.exists()
+
+
+def test_a_weight_file_that_cannot_be_read_is_retried(kit: Kit) -> None:
+    """The flags step exits 3 when it cannot read a weight file (an I/O error on the share, say):
+    exit 1, retried, where a file that differs from its pin (below) is exit 2."""
+    kit.files[1].chmod(0)
+    try:
+        done = _run(kit)
+    finally:
+        kit.files[1].chmod(0o600)
+    assert done.returncode == 1, done.stderr
+    assert "could not read the weights (flags step exit 3)" in done.stderr
+    assert len(_calls(kit)) == 1 and not kit.pidfile.exists()
 
 
 def test_changed_weights_start_nothing(kit: Kit) -> None:
@@ -515,6 +555,19 @@ def test_the_doc_gives_every_member_one_relay_command() -> None:
     lines = [line for line in DOC.read_text().splitlines() if line.startswith("restrict,")]
     commands = {re.sub(r" ssh-ed25519 .*", "", line) for line in lines}
     assert len(lines) >= 2 and commands == {
-        'restrict,command="python3 <home>/model-service/model-relay.py '
+        'restrict,command="/usr/bin/python3 <home>/model-service/model-relay.py '
         '<home>/model-service/run/model.sock"'
     }
+
+
+def test_the_doc_keeps_the_image_off_the_share() -> None:
+    """The image is an executable the service runs: root on any machine that mounts the share
+    could swap it between the launcher's hash and singularity's open, so it stays in the
+    account's home, and it is pulled by digest, never by a tag that can move."""
+    doc = DOC.read_text()
+    assert not [line for line in doc.splitlines() if "curator-llama" in line and "<share>" in line]
+    assert "\nIMAGE=<home>/model-service/curator-llama.sif\n" in doc
+    assert (
+        "singularity pull <home>/model-service/curator-llama.sif "
+        "docker://ghcr.io/chd-atlas/curator-llama@sha256:<digest>\n"
+    ) in doc

@@ -6,6 +6,8 @@
 #
 #   serve-model.sh ENV_FILE
 #
+# It needs bash 4.4 or newer (`mapfile -d`, and an empty array under `set -u`).
+#
 # ENV_FILE (an absolute path) is read with bash's `source` (NAME=value lines; quote a value that
 # holds a space). Only it counts: every setting below is cleared from the environment first.
 #   MODEL_ROLE      the register role, e.g. triage-screen
@@ -28,16 +30,18 @@
 #           something at SOCKET that is not a socket; a curl that cannot run the check (exit 2,
 #           4, 126 or 127: too old for --unix-socket, say); the entry's flags refused (`python
 #           -m chd_curator.service flags`, run in the image: an unknown entry, a weight file
-#           that differs from its pins, ...), or a flags step that failed whatever it printed,
-#           or printed nothing. The unit does not restart after exit 2.
-#   exit 1  the image cannot be read, or its sha256 is not IMAGE_SHA256; a server answers on
+#           that differs from its pins, ...), or a flags step that failed with any status but 3
+#           whatever it printed, or printed nothing. The unit does not restart after exit 2.
+#   exit 1  the image cannot be read, or its sha256 is not IMAGE_SHA256; WEIGHTS_DIR is not a
+#           folder this user can read and enter (a share not mounted yet, say); the flags step
+#           exits 3 (it could not read the weights folder or a weight file); a server answers on
 #           SOCKET (any HTTP reply to /health, 503 while loading included); something there
-#           accepts a connection and gives no HTTP answer
+#           accepts a connection and gives no HTTP answer. The unit retries after exit 1.
 # A socket file nobody listens on (connection refused: a crashed server's) is removed. Then the
-# script replaces itself with the server (exec), so the unit's main process is llama-server,
-# started with the entry's flags exactly: threads, slots and context from the entry, never from
-# the machine. Both singularity calls use --cleanenv, because llama.cpp reads LLAMA_ARG_*
-# variables and none may reach it.
+# script replaces itself (exec) with the server's singularity process, so that process is the
+# unit's main process, and llama-server is started with the entry's flags exactly: threads,
+# slots and context from the entry, never from the machine. Both singularity calls use
+# --cleanenv, because llama.cpp reads LLAMA_ARG_* variables and none may reach it.
 
 set -euo pipefail
 
@@ -60,13 +64,10 @@ for name in MODEL_ROLE MODEL_ENTRY WEIGHTS_DIR IMAGE IMAGE_SHA256 SOCKET; do
   [[ -n "${!name:-}" ]] || die 2 "$env_file does not set $name"
 done
 # --cleanenv still hands the container each SINGULARITYENV_X (and, under apptainer,
-# APPTAINERENV_X) as X, so such a variable could reach the server: none may be set.
-for name in $(compgen -e); do
-  case "$name" in
-    SINGULARITYENV_* | APPTAINERENV_*)
-      die 2 "$name is set; --cleanenv would pass it to the server"
-      ;;
-  esac
+# APPTAINERENV_X) as X, so such a variable could reach the server: none may be set. Bash's own
+# expansion lists them; `compgen` is missing from a bash built without programmable completion.
+for name in "${!SINGULARITYENV_@}" "${!APPTAINERENV_@}"; do
+  die 2 "$name is set; --cleanenv would pass it to the server"
 done
 # Every tool it may need, before anything runs: curl runs only once a socket file is left behind
 # (after a crash), and taskset and numactl only when CPUS or NUMACTL asks for them.
@@ -81,6 +82,9 @@ sum="$(sha256sum -- "$IMAGE")" || die 1 "cannot read the image $IMAGE"
 sum="${sum%% *}"
 [[ "$sum" == "$IMAGE_SHA256" ]] \
   || die 1 "the image $IMAGE has sha256 $sum; IMAGE_SHA256 is $IMAGE_SHA256"
+# Exit 1, retried: at boot, or after a power cut, the share may not be mounted yet.
+[[ -d "$WEIGHTS_DIR" && -r "$WEIGHTS_DIR" && -x "$WEIGHTS_DIR" ]] \
+  || die 1 "cannot read the weights folder $WEIGHTS_DIR (share not mounted?)"
 
 folder="$(dirname -- "$SOCKET")"
 owner_mode="$(stat -c '%u %a' -- "$folder" 2>/dev/null)" \
@@ -120,7 +124,11 @@ if [[ -n "${MODEL_REGISTER:-}" ]]; then
 fi
 rc=0
 singularity exec --cleanenv --bind "$WEIGHTS_DIR" "$IMAGE" "${call[@]}" > "$flags_file" || rc=$?
-(( rc == 0 )) || die 2 "the entry's flags were refused (exit $rc); nothing was started"
+case "$rc" in
+  0) ;;
+  3) die 1 "could not read the weights (flags step exit 3); nothing was started" ;;
+  *) die 2 "the entry's flags were refused (exit $rc); nothing was started" ;;
+esac
 mapfile -d '' -t flags < "$flags_file"
 (( ${#flags[@]} > 0 )) || die 2 "the entry's flags came back empty; nothing was started"
 rm -f -- "$flags_file"

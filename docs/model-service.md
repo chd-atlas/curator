@@ -30,7 +30,7 @@ cat ~/.ssh/<key file>.pub
 The owner adds it to the service account's `authorized_keys` as
 
 ```text
-restrict,command="python3 <home>/model-service/model-relay.py <home>/model-service/run/model.sock" ssh-ed25519 AAAA… <your name> model service
+restrict,command="/usr/bin/python3 <home>/model-service/model-relay.py <home>/model-service/run/model.sock" ssh-ed25519 AAAA… <your name> model service
 ```
 
 `restrict` without `port-forwarding` leaves the key no forward of any kind (local, reverse or to a
@@ -117,10 +117,13 @@ so `key_env` names a variable that must hold some non-empty value, for example
 
 ## Running the service
 
-This half is for the owner, who has root on the node. One service account `<svc>` (home `<home>`)
-runs the server as a systemd user unit; members reach it only through the relay in their key's
-line. Every statement below about sshd, ssh, systemd, loginctl, sudo, singularity or NFS is their
-documented behaviour; none of it has been measured on the node.
+This half is for the owner, who has root on the node. One service account `<svc>` (home `<home>`,
+which must be on the node's local disk) runs the server as a systemd user unit; members reach it
+only through the relay in their key's line. `<share>` is a folder on the group's NFS share in
+which the account may create a folder of its own, `<share>/<svc>`; that folder holds the weights
+(about 155 GB, kept off the node's system disk) and nothing else. Every statement below about
+sshd, ssh, systemd, journald, loginctl, sudo, singularity or NFS is their documented behaviour;
+none of it has been measured on the node.
 
 ### The account (as root, once)
 
@@ -161,24 +164,32 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
     service.env                its settings, mode 600
     model-relay.py             the forced command of every member's key
     model-service.service      the unit, copied to <home>/.config/systemd/user/
+    curator-llama.sif          the image
     run/                       mode 700: the server's socket, model.sock
 <share>/<svc>/                 mode 700
-    curator-llama.sif          the image
     weights/                   the register entry's weight files
 ```
 
 ```bash
 mkdir -m 700 <home>/model-service <home>/model-service/run
 mkdir <share>/<svc>/weights
-singularity pull <share>/<svc>/curator-llama.sif docker://ghcr.io/chd-atlas/curator-llama:<tag>
-sha256sum <share>/<svc>/curator-llama.sif
+singularity pull <home>/model-service/curator-llama.sif docker://ghcr.io/chd-atlas/curator-llama@sha256:<digest>
+sha256sum <home>/model-service/curator-llama.sif
 cd <home>/model-service
 for name in serve-model.sh model-relay.py model-service.service; do
-  singularity exec <share>/<svc>/curator-llama.sif \
+  singularity exec <home>/model-service/curator-llama.sif \
     sh -c 'cat "$(chd-curator job-script "$1")"' sh "$name" > "$name"
 done
 chmod 700 serve-model.sh
 ```
+
+The image is a program the service runs, so it stays in the account's home on the node's local
+disk, never on the share: root on any machine that mounts the share could replace a file there
+between the launcher's sha256 check and singularity's start. `<digest>` is the registry digest
+(`sha256:…`) of the image release to run, which the tag build of this repository's image workflow
+prints (its step "Push and print the digests"); a pull by digest fetches that image even after a
+tag moves. The `.sif` file's own sha256, which `sha256sum` prints, is a different number: it is the
+one `IMAGE_SHA256` holds.
 
 The three files are copied out of the image the service runs, so they are the same curator
 version (or copy them from `src/chd_curator/workflow/jobs/` in this repository at the image's
@@ -193,7 +204,7 @@ pinned file; the launcher refuses a pin that two files match.
 MODEL_ROLE=triage-screen
 MODEL_ENTRY=deepseek-v4-flash-cpu-think
 WEIGHTS_DIR=<share>/<svc>/weights
-IMAGE=<share>/<svc>/curator-llama.sif
+IMAGE=<home>/model-service/curator-llama.sif
 IMAGE_SHA256=<the image's sha256>
 SOCKET=<home>/model-service/run/model.sock
 # optional
@@ -205,7 +216,7 @@ NUMACTL="<numactl options>"
 |---|---|
 | `MODEL_ROLE`, `MODEL_ENTRY` | The register entry the server runs: its role and its name. |
 | `WEIGHTS_DIR` | The folder holding the entry's weight files; the one folder the launcher binds into the image (beside singularity's defaults). |
-| `IMAGE` | The curator-llama image file. |
+| `IMAGE` | The curator-llama image file, in the account's home (never on the share). |
 | `IMAGE_SHA256` | The image file's sha256, as `sha256sum` prints it. Take it again after every pull. |
 | `SOCKET` | The server's socket. Its folder must be the account's and mode 700. It must be in the account's home, which singularity binds into the image by default. Every member's key line names this path. |
 | `CPUS` | Optional. A `taskset -c` CPU list the server is pinned to. List at least the entry's `cores` CPUs (64 for run 3's entry): the server runs that many threads whatever it holds. |
@@ -214,25 +225,34 @@ NUMACTL="<numactl options>"
 
 The launcher reads this file with bash's `source` (one `NAME=value` per line; quote a value holding
 a space) and nothing else: these names are cleared from its environment first. Make it `chmod 600`.
-The server's flags all come from the entry: `-t` its `cores`, `-np` its `slots`, `-c` slots ×
-`context_per_slot`, its `server_args`, then `--host` the socket, `--alias` its model key,
-`--no-webui` and `--no-slots`; nothing is taken from the node.
+The server's flags are `-m` the entry's first weight file in `WEIGHTS_DIR`, `-np` the entry's
+`slots`, `-c` slots × `context_per_slot`, `-t` its `cores`, its `server_args`, then `--host`
+`SOCKET`, `--alias` its model key, `--no-webui` and `--no-slots`. No thread, slot or context value
+is taken from the node.
 
 Before anything starts, the launcher refuses with exit 2, a configuration error: a settings file
 not given as an absolute path (the unit gives one), a missing setting, a tool it needs missing from
 `PATH` (`curl`, `singularity`, `sha256sum`, `stat`; `taskset` with `CPUS`, `numactl` with
 `NUMACTL`), a socket folder that is not the account's or not mode 700, a file at the socket's path
 that is not a socket, a curl that cannot run the socket check (too old for `--unix-socket`, say),
-and an entry whose flags `python -m chd_curator.service` refuses (a weight file whose size or
-sha256 differs from its pin, read in full at every start: about 155 GB for run 3's entry); a flags
-step that fails is refused whatever it printed. It refuses with exit 1 an image that cannot be read
-(a share not yet mounted, say) or whose sha256 differs, a socket on which something answers (a
-server still loading included), and a socket on which something accepts a connection and gives no
-HTTP answer: a second server would load the model a second time beside the first. Only a socket file
-nobody listens on (the connection is refused: a crashed server's) is removed. Then it replaces
-itself with `llama-server`, run with `singularity exec --cleanenv`, which passes the server none of
-the account's environment (llama.cpp reads `LLAMA_ARG_*` variables as flags) except variables named
-`SINGULARITYENV_…` (or `APPTAINERENV_…`); the launcher refuses (exit 2) to start while one is set.
+and an entry that `python -m chd_curator.service` refuses. That step checks the entry's flags
+first, so a configuration error is reported at once, and then its weight files, read in full at
+every start (about 155 GB for run 3's entry): a file whose size or sha256 differs from its pin is
+refused. A flags step that fails is refused whatever it printed: with exit 2, or with exit 1
+when it exits 3 (below).
+It refuses with exit 1, which the unit retries a minute later: a weights folder it cannot read
+and enter (the share not mounted yet, at boot or after a power cut, say), a weight file the flags
+step cannot read (its exit 3: an I/O error, say, or a file the account may not read), an image
+that cannot be read or whose sha256 differs, a socket on which something answers (a server still
+loading included), and a socket on which something accepts a connection and gives no HTTP answer:
+a second server would load the model a second time beside the first. Only a socket file nobody
+listens on (the connection is refused: a crashed server's) is removed. Then it replaces itself
+with `singularity exec --cleanenv`, which runs `llama-server`. `--cleanenv` passes the server no
+`LLAMA_ARG_*` variable (llama.cpp reads them as flags) and none of the account's other variables,
+beyond the short list singularity always passes (`TERM` and the proxy variables such as
+`http_proxy`) and any variable named `SINGULARITYENV_…` (or `APPTAINERENV_…`), which it hands on
+under the name after the prefix. The launcher refuses (exit 2) to start while a `SINGULARITYENV_…`
+or `APPTAINERENV_…` variable is set.
 
 ### The unit
 
@@ -249,16 +269,20 @@ journalctl --user -u model-service
 `start` runs it now and `enable` at every boot (`WantedBy=default.target`, the target the user
 manager starts). `status` says whether it runs and shows the last lines of its log;
 `journalctl --user -u model-service` shows the whole log (`-f` follows it): the launcher's refusals
-and the server's own output. `systemctl --user stop model-service` stops it;
+and the server's own output. Both may show no log lines: journald gives a user a journal file of
+their own only when the journal is kept on disk and the user's number is outside the system range
+(journald.conf(5), `SplitMode=`), and otherwise writes the account's lines to the system journal,
+which an unprivileged account cannot read. Root then reads them with `journalctl _UID=<UID>`.
+`systemctl --user stop model-service` stops it;
 `systemctl --user restart model-service` runs it again after `service.env`, the image or the
 weights changed. The unit has `Restart=on-failure`, `RestartSec=60` and
 `RestartPreventExitStatus=2` (systemd.service(5)):
 
 - an exit-2 refusal (a configuration error, a weights mismatch among them) stops the service until
   the operator fixes the cause and runs `systemctl --user restart model-service`;
-- an exit-1 refusal (an image that cannot be read while the share is not mounted, a server already
-  on the socket) is retried a minute later, so it repeats in the log every minute until its cause
-  is gone;
+- an exit-1 refusal (a weights folder or weight file that cannot be read while the share is not
+  mounted, a server already on the socket) is retried a minute later, so it repeats in the log
+  every minute until its cause is gone;
 - a server that exits with any status but 0 or 2, or is killed by SIGKILL (the OOM killer, say),
   is started again a minute later;
 - a server stopped by SIGTERM, SIGINT, SIGHUP or SIGPIPE (a plain `kill <pid>` sends SIGTERM) is
@@ -279,12 +303,14 @@ chmod 600 <home>/.ssh/authorized_keys
 and add one line per member, on one line, with the account's home written out:
 
 ```text
-restrict,command="python3 <home>/model-service/model-relay.py <home>/model-service/run/model.sock" ssh-ed25519 AAAA… <member> model service
+restrict,command="/usr/bin/python3 <home>/model-service/model-relay.py <home>/model-service/run/model.sock" ssh-ed25519 AAAA… <member> model service
 ```
 
-The key's comment (here `<member> model service`) is what finds the line again. sshd ignores a key
-file or `.ssh` folder that other users can write (`StrictModes`, its default). The line holds from
-the member's next connection on; the server is not restarted.
+The line names the node's own `/usr/bin/python3` (3.9) by its absolute path, so neither `PATH` nor
+a module system chooses the interpreter. The key's comment (here `<member> model service`) is what
+finds the line again. sshd ignores a key file or `.ssh` folder that other users can write
+(`StrictModes`, its default). The line holds from the member's next connection on; the server is
+not restarted.
 
 ### Revoking a member
 
