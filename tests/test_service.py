@@ -20,19 +20,36 @@ from chd_curator.site import BackendSpec, model_key
 RUN3 = find_entry("triage-screen", "deepseek-v4-flash-cpu-think", load_register())
 SOCK = Path("/s/model.sock")
 OWNED = [
+    "-m",
+    "--model",
+    "-t",
+    "--threads",
+    "-c",
+    "--ctx-size",
+    "-np",
+    "--parallel",
     "--host",
     "--port",
+    "-a",
     "--alias",
     "--api-key",
     "--api-key-file",
     "--slots",
+    "--no-slots",
     "--webui",
     "--ui",
+    "--no-webui",
+    "--no-ui",
     "--props",
-    "-np",
-    "-c",
-    "-t",
-    "-m",
+    "-hf",
+    "-hfr",
+    "--hf-repo",
+    "-hff",
+    "--hf-file",
+    "-mu",
+    "--model-url",
+    "-dr",
+    "--docker-repo",
 ]
 ARGS = ["--load-mode", "none", "--reasoning", "on", "--reasoning-budget", "2048"]
 
@@ -197,3 +214,42 @@ def test_it_runs_as_a_module(tmp_path: Path) -> None:
         [sys.executable, "-m", "chd_curator.service", "flags"], capture_output=True, text=True
     )
     assert done.returncode == 2 and done.stdout == ""
+
+
+def _repinned(entry: Any, index: int, **changes: Any) -> Any:
+    weights = dict(entry.backend["settings"]["weights"])
+    files = [dict(f) for f in weights["files"]]
+    files[index].update(changes)
+    return _with(weights={**weights, "files": files})
+
+
+@pytest.mark.parametrize(
+    ("make", "cause"),
+    [
+        (lambda e, d: (_with(weights={**e.backend["settings"]["weights"], "files": []}), d),
+         "pins no weight files"),
+        (lambda e, d: (_repinned(e, 0, name=None), d), "without a name"),
+        (lambda e, d: (_repinned(e, 0, name="…"), d), "without a name"),
+        (lambda e, d: (_repinned(e, 1, bytes="19"), d), "no pinned bytes and sha256"),
+        (lambda e, d: (_repinned(e, 1, bytes=None), d), "no pinned bytes and sha256"),
+        (lambda e, d: (_repinned(e, 1, sha256=""), d), "no pinned bytes and sha256"),
+        (lambda e, d: (e, d / "absent"), "cannot read the weights directory"),
+    ],
+)  # fmt: skip
+def test_a_pin_or_directory_that_cannot_be_read_is_refused(
+    tmp_path: Path, make: Any, cause: str
+) -> None:
+    entry, d, _ = _weights(tmp_path)
+    entry, d = make(entry, d)
+    with pytest.raises(ServiceError, match=cause):
+        verify_weights(entry, d)
+
+
+def test_an_unreadable_file_is_refused_not_raised(tmp_path: Path) -> None:
+    entry, d, files = _weights(tmp_path)
+    files[1].chmod(0)
+    try:
+        with pytest.raises(ServiceError, match="cannot read .*00002.gguf"):
+            verify_weights(entry, d)
+    finally:
+        files[1].chmod(0o600)

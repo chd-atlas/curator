@@ -24,21 +24,39 @@ from chd_curator.register import Entry, RegisterError, find_entry, load_register
 from chd_curator.site import SiteError
 
 # Flags the service sets itself: an entry may not carry them.
+# Every spelling in llama.cpp b12246's option table (common_arg.cpp).
 _OWNED: Final = frozenset(
     [
+        "-m",
+        "--model",
+        "-t",
+        "--threads",
+        "-c",
+        "--ctx-size",
+        "-np",
+        "--parallel",
         "--host",
         "--port",
+        "-a",
         "--alias",
         "--api-key",
         "--api-key-file",
         "--slots",
+        "--no-slots",
         "--webui",
         "--ui",
+        "--no-webui",
+        "--no-ui",
         "--props",
-        "-np",
-        "-c",
-        "-t",
-        "-m",
+        "-hf",
+        "-hfr",
+        "--hf-repo",
+        "-hff",
+        "--hf-file",
+        "-mu",
+        "--model-url",
+        "-dr",
+        "--docker-repo",
     ]
 )
 # Flags that could send request text to a log.
