@@ -778,3 +778,76 @@ def test_cores_prints_the_entrys_cores(tmp_path: Path) -> None:
     )  # fmt: skip
     assert done.returncode == 0 and done.stdout == "64\n"
     assert main(["cores", str(_site(tmp_path)), "triage-screen"]) == 2  # no settings.cores
+
+
+_MODEL_FILE = "DeepSeek-V4-Flash-0731-MXFP4-00001-of-00002.gguf"
+
+
+def _identified_site(tmp_path: Path) -> Path:
+    """`_site` whose role carries run 3's identity settings, so the preflight runs on it."""
+    site = _site(tmp_path)
+    site.write_text(site.read_text().replace(
+        "      json_schema: true\n",
+        "      json_schema: true\n      slots: 4\n      context_per_slot: 8192\n"
+        "      engine:\n        name: llama.cpp\n"
+        "        commit: 78ffbaa18533c2ed51eab2ef5ae0702330efc3e9\n"
+        "      weights:\n        files:\n          - name: \"\u2026-MXFP4-00001-of-00002.gguf\"\n",
+        1,
+    ))  # fmt: skip
+    return site
+
+
+def _serve_identified(
+    tmp_path: Path, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    site = _identified_site(tmp_path)
+    done = subprocess.run(
+        ["bash", str(SERVE), "--site", str(site), "--role", "triage-screen",
+         "--model-file", str(tmp_path / _MODEL_FILE), "--",
+         "--requests", str(_requests(tmp_path, 1)), "--answers", str(tmp_path / "answers.jsonl"),
+         "--root", str(RULES_ROOT), "--shadow"],
+        env=env, capture_output=True, text=True, timeout=90,
+    )  # fmt: skip
+    return done, site
+
+
+def test_the_server_is_started_with_the_roles_model_key_as_alias(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """The cluster route's server answers the identity check only if it is named by the key of
+    the role it serves (not another role's, whose settings differ)."""
+    done = _run(tmp_path, kit, requests=1)
+    assert done.returncode == 0, done.stdout + done.stderr
+    words = (tmp_path / "stub.args").read_text().split()
+    key = model_key(load_site(_site(tmp_path)).roles["triage-screen"])
+    assert words[words.index("--alias") + 1] == key
+    assert key != model_key(load_site(_site(tmp_path)).roles["judge"])
+
+
+def test_a_server_whose_slots_differ_from_the_entry_is_refused_before_any_request(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    done, _ = _serve_identified(tmp_path, {**kit, "SERVE_SLOTS": "2"})
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "total_slots is 2, not 4" in done.stdout + done.stderr
+    log = tmp_path / "requests.log"
+    assert not log.exists() or log.read_text() == ""
+
+
+def test_a_server_matching_the_entry_answers(tmp_path: Path, kit: dict[str, str]) -> None:
+    done, _ = _serve_identified(tmp_path, kit)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len((tmp_path / "requests.log").read_text().splitlines()) == 1
+
+
+def test_model_key_prints_the_roles_key_and_refuses_an_unknown_role(tmp_path: Path) -> None:
+    from chd_curator.jobs import main
+
+    site = _site(tmp_path)
+    done = subprocess.run(
+        [sys.executable, "-m", "chd_curator.jobs", "model-key", str(site), "judge"],
+        capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert done.returncode == 0
+    assert done.stdout == model_key(load_site(site).roles["judge"]) + "\n"
+    assert main(["model-key", str(site), "nope"]) == 2

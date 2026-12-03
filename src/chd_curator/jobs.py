@@ -22,7 +22,7 @@ from ruamel.yaml import YAML
 
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.roles import WORKFLOW
-from chd_curator.site import SiteError, load_site
+from chd_curator.site import SiteError, load_site, model_key
 
 JOB_SCRIPTS: Final = ("serve-and-ask.sh", "llama-build.sbatch", "cluster-ask.sbatch")
 JOBS_DIR: Final = WORKFLOW / "jobs"
@@ -100,6 +100,15 @@ def cores_of(site: Path, role: str) -> int:
     return cores
 
 
+def model_key_of(site: Path, role: str) -> str:
+    """The site's ``role`` as the loader resolves it, as its ``model_key``: the name the server
+    must answer to (``--alias``), which ``ask``'s identity preflight compares with ``/props``."""
+    loaded = load_site(site)
+    if role not in loaded.roles:
+        raise SiteError(f"{site} has no role {role!r}")
+    return model_key(loaded.roles[role])
+
+
 def local_usage_json(cpus: int, seconds: float, job_id: str | None) -> str:
     """The sidecar ``serve-and-ask.sh`` writes beside the answers (``<answers>.local-usage.json``):
     what the local model's server held, for ``report --local-usage``."""
@@ -141,6 +150,12 @@ def main(argv: list[str]) -> int:
             except SiteError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 2
+        case ["model-key", site, role]:
+            try:
+                print(model_key_of(Path(site), role))
+            except SiteError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
         case ["local-usage", out, cpus, seconds, job_id]:
             text = local_usage_json(int(cpus), float(seconds), job_id)
             write_bytes_atomically(Path(out), text.encode("utf-8"))
@@ -155,7 +170,8 @@ def main(argv: list[str]) -> int:
         case _:
             print(
                 "usage: jobs.py port | health URL | site SITE ROLE BASE_URL OUT | "
-                "server-args SITE ROLE | cores SITE ROLE | local-usage OUT CPUS SECONDS JOB_ID",
+                "server-args SITE ROLE | cores SITE ROLE | model-key SITE ROLE | "
+                "local-usage OUT CPUS SECONDS JOB_ID",
                 file=sys.stderr,
             )
             return 2

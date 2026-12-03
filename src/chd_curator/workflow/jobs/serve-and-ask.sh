@@ -234,12 +234,16 @@ main() {
   # Generated before the server starts: a site that does not load costs no model load.
   "$py" -m chd_curator.jobs site "$site" "$role" "http://127.0.0.1:$port/v1" "$WORKDIR/site.yaml" || return 2
 
+  # The server is named by the role's model_key: `ask` refuses a server whose /props alias differs.
+  local model_key
+  model_key="$("$py" -m chd_curator.jobs model-key "$site" "$role")" || return 2
+
   local slots="${SERVE_SLOTS:-4}" ctx="${SERVE_CTX_PER_SLOT:-8192}" threads="${SERVE_THREADS:-$(nproc)}"
   local started_ms
   started_ms="$(now_ms)"
   # shellcheck disable=SC2086  # the flags are one word-split string by design
   "${LLAMA_SERVER:-llama-server}" -m "$model" -c $(( slots * ctx )) -np "$slots" -t "$threads" \
-    --host 127.0.0.1 --port "$port" $server_args > "$WORKDIR/server.log" 2>&1 &
+    --alias "$model_key" --host 127.0.0.1 --port "$port" $server_args > "$WORKDIR/server.log" 2>&1 &
   SERVER_PID=$!
 
   local waited_from=$SECONDS
