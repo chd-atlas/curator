@@ -2,11 +2,14 @@
 
 curator never imports ``chd_atlas``. It asks the atlas about a gene by running
 ``chd-atlas literature target`` / ``frame`` and it checks what it writes against the JSON
-Schemas the atlas exports into ``<root>/schemas/``.
+Schemas the atlas exports into ``<root>/schemas/``. It reads two of the atlas's mirror files
+directly: ``mirrors/mane_transcripts.tsv`` here (a MANE protein's sequence, for ``normalise``'s
+residue check) and ``mirrors/genes.tsv`` in ``reduce.py`` (a gene's names).
 """
 
 from __future__ import annotations
 
+import csv
 import datetime
 import json
 import subprocess
@@ -68,6 +71,34 @@ class Frame:
     transcript: str
     protein: str
     strand: str  # "+" or "-": the gene's, which a listed `del<bases>` is read on
+
+
+MANE_TRANSCRIPTS: Final = "mirrors/mane_transcripts.tsv"
+
+
+def mane_protein_sequence(root: Path, protein: str) -> str:
+    """The sequence of `protein` (a versioned RefSeq accession) in the atlas's MANE mirror, the
+    sequence the atlas's LIT019 checks a kept ``hgvs_p`` against. :class:`AtlasError` naming the
+    file when it cannot be read or holds no sequence for `protein`."""
+    path = root / MANE_TRANSCRIPTS
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = [
+                r
+                for r in csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
+                if r.get("refseq_protein") == protein
+            ]
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        raise AtlasError(
+            f"{MANE_TRANSCRIPTS}: cannot be read for {protein}'s sequence: {exc}"
+        ) from None
+    sequences = {(r.get("protein_sequence") or "").strip() for r in rows}
+    if len(sequences) != 1 or not next(iter(sequences)):
+        raise AtlasError(
+            f"{MANE_TRANSCRIPTS}: has no single sequence for {protein} ({len(rows)} row(s)); "
+            "normalise's residue check needs one"
+        )
+    return sequences.pop()
 
 
 @dataclass(frozen=True)

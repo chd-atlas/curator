@@ -126,6 +126,7 @@ def root(tmp_path: Path) -> Path:
     (tmp_path / "curation" / "literature").mkdir(parents=True)
     (tmp_path / "curation" / "publications.yaml").write_text("publications: []\n")
     (tmp_path / "schemas").symlink_to(Path(os.environ["CHD_ATLAS_ROOT"]) / "schemas")
+    (tmp_path / "mirrors").symlink_to(Path(os.environ["CHD_ATLAS_ROOT"]) / "mirrors")
     return tmp_path
 
 
@@ -194,7 +195,9 @@ def test_normalise_places_one_variant_and_marks_another_unplaced_with_the_measur
     assert list(data) == ["gene", "searches", "normalisations", "triage", "findings"]
     assert path.read_text().startswith("# Curator's head comment")
     assert "variant 2 (variant 2): unplaced: ReferenceMismatchError" in result.stdout
-    assert "kept the paper's NP_852259.1:p.(Asp111Tyr), run chd-atlas validate" in result.stdout
+    assert "kept the paper's NP_852259.1:p.(Asp111Tyr), whose residues NP_852259.1 carries" in (
+        result.stdout
+    )
     assert len(fetch.asked) == 2  # type: ignore[attr-defined]
 
 
@@ -1457,3 +1460,73 @@ def test_a_run_named_dot_or_dot_dot_is_refused_and_nothing_is_written(
     assert "is not a run directory" in result.stdout
     assert path.read_text() == text
     assert not list((root / "local/literature/runs").rglob("normalise.json"))
+
+
+def test_a_refused_variant_keeps_the_papers_p_only_where_mane_carries_its_residues(
+    stub_atlas: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A paper's residue MANE's protein does not carry would fail the atlas's LIT019, an error
+    that stops the review page; so it is not kept, and the note says which residue (TBX20's
+    rs3999950, "Ala265Ala" where NP_001071121.1 has Thr, stopped a live run this way). NP_852259.1
+    is 518 residues with Asp at 111, read from the atlas's mirrors/mane_transcripts.tsv."""
+    path = _write(
+        root,
+        literature(
+            variant(1, "c.998G>T", "p.E111Y"),
+            variant(2, "c.998G>T", "p.D600Y"),
+            variant(3, "c.998G>T", "p.D111Y"),
+            variant(4, "c.998G>T", "p.*519Qext*44"),
+            variant(5, "c.998G>T", "p.M0I"),
+            variant(6, "c.998G>T", "p.DY"),
+        ),
+    )
+    answer = (FIXTURES / C998).read_bytes()
+    monkeypatch.setattr(cli, "_vv_fetch", lambda u: answer)
+
+    result = _normalise(stub_atlas, root)
+
+    assert result.exit_code == 0, result.stdout
+    got = _variants(path)
+    assert [got[i]["placement"] for i in (1, 2, 3, 4, 5, 6)] == ["unplaced"] * 6
+    assert "hgvs_p" not in got[1] and "hgvs_p" not in got[2]
+    assert got[1]["review_note"].endswith(
+        "; the paper's p.(Glu111Tyr) names E at 111 but NP_852259.1 has D, so it is not kept"
+    )
+    assert got[2]["review_note"].endswith(
+        "; the paper's p.(Asp600Tyr) names D at 600, past the end of NP_852259.1 (518 residues), "
+        "so it is not kept"
+    )
+    assert got[3]["hgvs_p"] == "NP_852259.1:p.(Asp111Tyr)"
+    assert "not kept" not in got[3]["review_note"]
+    # the stop one past the last residue is the stop codon, which the sequence does not spell
+    assert got[4]["hgvs_p"] == "NP_852259.1:p.(Ter519GlnextTer44)"
+    assert "hgvs_p" not in got[5]
+    assert got[5]["review_note"].endswith(
+        "; the paper's p.(Met0Ile) names M at 0, before the first residue of NP_852259.1, so it "
+        "is not kept"
+    )
+    # a residue with no position the check can read would be the atlas's LIT021: not kept either
+    assert "hgvs_p" not in got[6]
+    assert got[6]["review_note"].endswith(
+        "; the paper's p.(AspTyr) names no residue this check can read, so it is not kept"
+    )
+    assert "variant 1 (variant 1): unplaced: ReferenceMismatchError" in result.stdout
+    assert "; the paper's p. is not kept: it names E at 111 but NP_852259.1 has D" in result.stdout
+
+
+def test_a_missing_protein_sequence_refuses_the_run_and_writes_nothing(
+    stub_atlas: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The residue check reads MANE's protein from the atlas's mirror; a root without it cannot
+    tell a kept p. from a wrong one, so it refuses rather than keep one unchecked."""
+    path = _write(root, literature(variant(1, "c.998G>T", "p.D111Y")))
+    before = path.read_bytes()
+    (root / "mirrors").unlink()
+    answer = (FIXTURES / C998).read_bytes()
+    monkeypatch.setattr(cli, "_vv_fetch", lambda u: answer)
+
+    result = _normalise(stub_atlas, root)
+
+    assert result.exit_code == 2
+    assert "mirrors/mane_transcripts.tsv" in result.stdout and "NP_852259.1" in result.stdout
+    assert path.read_bytes() == before

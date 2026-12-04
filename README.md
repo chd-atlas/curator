@@ -20,7 +20,7 @@ NCBI expects anyone who reproduces or redistributes it to follow the copyright h
 ## Install
 
 ```bash
-uv tool install git+https://github.com/chd-atlas/curator@v0.1.6.10
+uv tool install git+https://github.com/chd-atlas/curator@v0.1.6.11
 ```
 
 Then, in Claude Code:
@@ -646,8 +646,13 @@ VariantValidator refuses, or whose predicted `p.` disagrees with the paper's, be
 `pending_review` with a note naming why; it never touches an approval or `verified_by`. A network
 failure, or HTTP 429 or 5xx, writes nothing (exit 75), but an HTTP 404 refuses that one variant (unplaced, pending review). A 404 on a
 variant's first request carries no versions to record: if every variant asked is such a 404, nothing is written
-(exit 1). A 404 on the second (genomic) request keeps the first answer's metadata, so that run is recorded. A variant whose paper named another transcript, and which
-VariantValidator refused, keeps the paper's `p.` on MANE's protein when `p.` names a residue, and its note says so. A paper's unversioned
+(exit 1). A 404 on the second (genomic) request keeps the first answer's metadata, so that run is recorded. A variant
+VariantValidator refused keeps the paper's `p.` on MANE's protein when that protein carries every residue the `p.` names,
+read from the atlas's `mirrors/mane_transcripts.tsv` as the atlas's LIT019 reads it (a stop one past the last residue is
+the stop codon); its note says so when the paper named another transcript. A `p.` naming a residue the protein does not
+carry, or none the check can read, is not kept: `hgvs_p` stays empty and the note says which residue, for example
+`names A at 265 but NP_001071121.1 has T`. A root whose mirror holds no single sequence for MANE's protein is refused
+(exit 2) before any request. A paper's unversioned
 accession that is MANE's, from a paper published before 2025 where MANE's version is `.1`, is read as
 MANE's (CP-D8): the reading is printed, and a variant that ends unplaced carries it in its `review_note`. `--run <run id>`
 also writes `<run>/normalise.json` (one entry per variant asked or skipped, with that reading) for the review page;
