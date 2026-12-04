@@ -8,14 +8,22 @@ weights against the entry's pinned sizes and sha256, because a different file un
 name would run a different model under the qualified key. Contracts refuse, never default.
 
 The entry's flags are checked before the weights are read (minutes for run 3's), so a
-configuration error is reported at once. The command exits 2 on a refusal, and 3 when the
-weights folder or a weight file cannot be read (a share not mounted yet, an I/O error), which
-may pass: the launcher retries that one and never a mismatch.
+configuration error is reported at once; every weight file is opened and its size compared
+before any is hashed. The command exits 2 on a refusal, and 3 when the weights folder or a
+weight file cannot be read (a share not mounted yet, an I/O error), which may pass: the
+launcher retries that one and never a mismatch.
 
 The server listens only on a Unix socket, with no web UI, no ``/slots`` and no ``--api-key``.
-The ``--load-mode none`` and ``--reasoning on|off`` rules are ``serve-and-ask.sh``'s, with one
-difference: here each must be two words. b12246 looks each word up whole, so it refuses
-``--load-mode=none`` at start, which ``serve-and-ask.sh`` still accepts.
+The ``--load-mode none`` and ``--reasoning on|off`` rules are ``serve-and-ask.sh``'s, with two
+differences. Here each must be two words: b12246 looks each word up whole, so it refuses
+``--load-mode=none`` at start, which ``serve-and-ask.sh`` still accepts. And the rules read
+an option as b12246 does (``--load_mode`` and ``-lm`` are ``--load-mode``, ``-rea`` is
+``--reasoning``), and no option may be stated twice: b12246 applies every occurrence in turn
+and warns only when one name repeats as written (``_`` read as ``-``), so
+``--reasoning on -rea auto`` would start with no warning and apply ``auto`` after ``on``.
+Only those two options' short spellings are mapped (run 3's entry states them and
+``--reasoning-budget``, which has no other), so two spellings of any other option are not
+seen as one.
 """
 
 from __future__ import annotations
@@ -81,6 +89,9 @@ _VERBOSE: Final = frozenset(
         "--log-prompts-dir",
     ]
 )
+# The other spellings of the options in run 3's server_args, as b12246's option table pairs
+# them: {"-lm", "--load-mode"} and {"-rea", "--reasoning"}; --reasoning-budget has no other.
+_SHORT: Final = {"-lm": "--load-mode", "-rea": "--reasoning"}
 _SOCKET_MAX_BYTES: Final = 107
 _CHUNK: Final = 16 * 1024 * 1024
 _ELLIPSIS: Final = "…"
@@ -102,8 +113,21 @@ def _setting(entry: Entry, key: str) -> int:
 
 
 def _flag_of(word: str) -> str:
-    """``word`` as b12246 looks it up: ``_`` read as ``-`` when it starts with ``--``."""
-    return word.replace("_", "-") if word.startswith("--") else word
+    """``word`` as b12246 looks it up (``_`` read as ``-`` when it starts with ``--``), with
+    ``-lm`` and ``-rea`` read as the ``--load-mode`` and ``--reasoning`` they are."""
+    flag = word.replace("_", "-") if word.startswith("--") else word
+    return _SHORT.get(flag, flag)
+
+
+def _is_option(word: str) -> bool:
+    """A word starting with ``-`` that is not a number (``-n -1`` gives ``-1`` as a value)."""
+    if not word.startswith("-"):
+        return False
+    try:
+        float(word)
+    except ValueError:
+        return True
+    return False
 
 
 def weight_files(entry: Entry, weights_dir: Path) -> list[Path]:
@@ -144,17 +168,33 @@ def _sha256(path: Path) -> str:
 
 
 def verify_weights(entry: Entry, weights_dir: Path) -> Path:
-    """Check each pinned file's size, then its sha256; the first file's path (for ``-m``)."""
+    """Open every pinned file and read its size, then compare each size with its pin, then
+    each sha256; the first file's path (for ``-m``).
+
+    Hashing is the slow part (minutes for run 3's files), so a file that cannot be opened or
+    has the wrong size is found before any file is hashed, and a retry does not hash the files
+    before it again. An error partway through a read is found only when the hash reaches it.
+    """
     files = weight_files(entry, weights_dir)
     pinned: list[Any] = entry.backend["settings"]["weights"]["files"]
+    pins: list[tuple[Path, int, str]] = []
     for path, item in zip(files, pinned, strict=True):
         size, sha = item.get("bytes"), item.get("sha256")
         if type(size) is not int or not isinstance(sha, str) or not sha:
             raise ServiceError(f"entry {entry.name!r}: {path.name} has no pinned bytes and sha256")
+        pins.append((path, size, sha))
+    sizes: list[int] = []
+    for path, _, _ in pins:
         try:
-            actual = path.stat().st_size
-            if actual != size:
-                raise ServiceError(f"{path.name} is {actual} bytes; the entry pins {size}")
+            with path.open("rb") as handle:
+                sizes.append(os.fstat(handle.fileno()).st_size)
+        except OSError as exc:
+            raise WeightsUnreadable(f"cannot read {path}: {exc}") from None
+    for (path, size, _), actual in zip(pins, sizes, strict=True):
+        if actual != size:
+            raise ServiceError(f"{path.name} is {actual} bytes; the entry pins {size}")
+    for path, _, sha in pins:
+        try:
             if _sha256(path) != sha:
                 raise ServiceError(f"{path.name} does not match its pinned sha256")
         except OSError as exc:
@@ -187,9 +227,22 @@ def service_flags(entry: Entry, model: Path, socket: Path) -> list[str]:
                 f"entry {entry.name!r}: server_args holds {word!r}; llama.cpp takes an option's "
                 "value as the next word, never after '='"
             )
-    if not _has_pair(words, "--load-mode", ("none",)):
+    # b12246 applies every occurrence of an option in turn and warns only when one name
+    # repeats as written, so `--reasoning on -rea auto` would start, applying `auto` last.
+    read = [_flag_of(word) if _is_option(word) else word for word in words]
+    spellings: dict[str, list[str]] = {}
+    for word, flag in zip(words, read, strict=True):
+        if _is_option(word):
+            spellings.setdefault(flag, []).append(word)
+    for flag, written in spellings.items():
+        if len(written) > 1:
+            raise ServiceError(
+                f"entry {entry.name!r}: server_args holds {flag} {len(written)} times "
+                f"({', '.join(written)}); llama.cpp applies each in turn, so the last overrides"
+            )
+    if not _has_pair(read, "--load-mode", ("none",)):
         raise ServiceError(f"entry {entry.name!r}: server_args must hold '--load-mode none'")
-    if not _has_pair(words, "--reasoning", ("on", "off")):
+    if not _has_pair(read, "--reasoning", ("on", "off")):
         raise ServiceError(
             f"entry {entry.name!r}: server_args must state '--reasoning on' or '--reasoning off', "
             "never auto"

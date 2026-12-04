@@ -72,9 +72,10 @@ class OpenAICompat:
         headers = {"authorization": f"Bearer {secret}"} if secret else {}
         wait = min(self._timeout, PREFLIGHT_TIMEOUT)
         props = fetch_json(self._get, url, headers, wait, secret, f"{self.spec.id}: {url}")
-        problems = server_identity.identity_problems(props, self.spec)
+        problems = server_identity.identity_problems(props, self.spec, secret)
         if problems:
-            # each problem may echo a value the server sent: scrubbed and capped, one by one
+            # a problem may quote a value the server sent, the key already removed from the
+            # value; each is scrubbed again as quoted text and capped, one by one
             raise BackendError(
                 f"{self.spec.id}: the server at {url} is not {model_key(self.spec)}: "
                 + "; ".join(shown(problem, secret) for problem in problems)

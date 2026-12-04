@@ -84,7 +84,7 @@ def edited(mapping: Mapping[str, Any], dotted: str, value: Any) -> dict[str, Any
 def test_run_3s_server_matches() -> None:
     assert model_key(RUN3_SPEC) == RUN3.model_key
     assert RUN3.model_key == "openai_compat:DeepSeek-V4-Flash-0731-MXFP4@cdb887cf78a0"
-    assert identity_problems(GOOD, RUN3_SPEC) == []
+    assert identity_problems(GOOD, RUN3_SPEC, None) == []
 
 
 @pytest.mark.parametrize(
@@ -113,7 +113,7 @@ def test_run_3s_server_matches() -> None:
     ],
 )
 def test_each_mismatch_is_one_problem_naming_its_field(field: str, value: Any, named: str) -> None:
-    problems = identity_problems(edited(GOOD, field, value), RUN3_SPEC)
+    problems = identity_problems(edited(GOOD, field, value), RUN3_SPEC, None)
     assert len(problems) == 1 and named in problems[0], problems
 
 
@@ -141,7 +141,7 @@ def test_a_role_without_slots_or_another_checked_setting_cannot_be_checked(
         "run3", "openai_compat", RUN3_SPEC.model, edited(RUN3_SPEC.settings, edit, value),
         8192, 4, None,
     )  # fmt: skip
-    problems = identity_problems({**GOOD, "model_alias": model_key(spec)}, spec)
+    problems = identity_problems({**GOOD, "model_alias": model_key(spec)}, spec, None)
     assert len(problems) == 1 and setting in problems[0], problems
 
 
@@ -235,6 +235,32 @@ def test_a_mismatch_echoes_server_text_scrubbed_and_capped(monkeypatch: pytest.M
         OpenAICompat(run3_spec(key_env="K"), get=FakeGet(served)).preflight()
     head = f"run3: the server at http://127.0.0.1:9/props is not {RUN3.model_key}: "
     assert str(info.value) == head + ("model_alias is 'Bearer [redacted] " + "x" * 5000)[:300]
+
+
+SLY_KEY = "zz'\"\\-distinctive-7c1"  # a quote of each kind and a backslash
+
+
+@pytest.mark.parametrize(
+    ("served", "shown"),
+    [
+        (f"Bearer {SLY_KEY}", "'Bearer [redacted]'"),
+        ([f"Bearer {SLY_KEY}"], "['Bearer [redacted]']"),
+        ({SLY_KEY: 1}, "{'[redacted]': 1}"),
+    ],
+)
+def test_the_refusal_scrubs_the_key_inside_a_repr(
+    monkeypatch: pytest.MonkeyPatch, served: Any, shown: str
+) -> None:
+    """``repr`` escapes a backslash and a quote, so a key holding them is not in the quoted
+    text a scrub of the message searches: the key leaves the server's value (a string, a list's
+    strings, an object's keys) before the value is quoted."""
+    monkeypatch.setenv("K", SLY_KEY)
+    get = FakeGet(ok({**GOOD, "model_alias": served}))
+    with pytest.raises(BackendError) as info:
+        OpenAICompat(run3_spec(key_env="K"), get=get).preflight()
+    head = f"run3: the server at http://127.0.0.1:9/props is not {RUN3.model_key}: "
+    assert str(info.value) == head + f"model_alias is {shown}, not '{RUN3.model_key}'"
+    assert "distinctive" not in str(info.value)
 
 
 def test_the_token_is_sent_when_one_is_set(monkeypatch: pytest.MonkeyPatch) -> None:

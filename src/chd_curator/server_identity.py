@@ -35,7 +35,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Final
 
-from chd_curator.backends.base import BackendError
+from chd_curator.backends.base import BackendError, scrub
 from chd_curator.site import BackendSpec, model_key
 
 _BUILD: Final = re.compile(r"^b\d+-([0-9a-f]{7,40})$", re.ASCII)
@@ -64,16 +64,36 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and value >= 1 else None
 
 
-def identity_problems(props: Mapping[str, Any], spec: BackendSpec) -> list[str]:
-    """Each way ``props`` differs from what ``spec`` records, one sentence each; none: a match."""
+def _scrubbed(value: object, secret: str | None) -> object:
+    """A JSON value with ``secret`` removed from every string in it (a list's items, an
+    object's keys and values)."""
+    if isinstance(value, str):
+        return scrub(value, secret)
+    if isinstance(value, list):
+        return [_scrubbed(item, secret) for item in value]
+    if isinstance(value, Mapping):
+        return {_scrubbed(k, secret): _scrubbed(v, secret) for k, v in value.items()}
+    return value
+
+
+def identity_problems(props: Mapping[str, Any], spec: BackendSpec, secret: str | None) -> list[str]:
+    """Each way ``props`` differs from what ``spec`` records, one sentence each; none: a match.
+
+    A server value a sentence quotes has ``secret`` (the role's key) removed before it is
+    quoted: ``repr`` escapes a backslash or a quote, and a key holding one would no longer be
+    found in the quoted text.
+    """
     settings = spec.settings
     problems: list[str] = []
+
+    def quoted(served: object) -> str:
+        return repr(_scrubbed(served, secret))
 
     def compare(field: str, served: object, expected: object) -> None:
         if served is None:
             problems.append(f"{field} is missing")
         elif type(served) is not type(expected) or served != expected:
-            problems.append(f"{field} is {served!r}, not {expected!r}")
+            problems.append(f"{field} is {quoted(served)}, not {expected!r}")
 
     compare("model_alias", props.get("model_alias"), model_key(spec))
 
@@ -101,9 +121,9 @@ def identity_problems(props: Mapping[str, Any], spec: BackendSpec) -> list[str]:
     else:
         found = _BUILD.fullmatch(build) if isinstance(build, str) else None
         if found is None:
-            problems.append(f"build_info is {build!r}, not b<build>-<commit>")
+            problems.append(f"build_info is {quoted(build)}, not b<build>-<commit>")
         elif not commit.startswith(found.group(1)):
-            problems.append(f"build_info is {build!r}, not commit {commit}")
+            problems.append(f"build_info is {quoted(build)}, not commit {commit}")
 
     weights = settings.get("weights")
     files = weights.get("files") if isinstance(weights, Mapping) else None
@@ -116,5 +136,5 @@ def identity_problems(props: Mapping[str, Any], spec: BackendSpec) -> list[str]:
     elif path is None:
         problems.append("model_path is missing")
     elif not isinstance(path, str) or not path.rsplit("/", 1)[-1].endswith(tail):
-        problems.append(f"model_path is {path!r}, not the pinned weight file {name!r}")
+        problems.append(f"model_path is {quoted(path)}, not the pinned weight file {name!r}")
     return problems

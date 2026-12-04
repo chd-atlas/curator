@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,8 +14,16 @@ from typing import Any
 import pytest
 from ruamel.yaml import YAML
 
+from chd_curator import service
 from chd_curator.register import find_entry, load_register
-from chd_curator.service import ServiceError, main, service_flags, verify_weights, weight_files
+from chd_curator.service import (
+    ServiceError,
+    WeightsUnreadable,
+    main,
+    service_flags,
+    verify_weights,
+    weight_files,
+)
 from chd_curator.site import BackendSpec, model_key
 
 RUN3 = find_entry("triage-screen", "deepseek-v4-flash-cpu-think", load_register())
@@ -121,6 +130,42 @@ def test_an_entry_the_service_cannot_run_truthfully_is_refused(
 ) -> None:
     with pytest.raises(ServiceError, match=cause):
         service_flags(entry, Path("/m.gguf"), sock)
+
+
+@pytest.mark.parametrize(
+    ("args", "flag", "written"),
+    [
+        (["--load-mode", "none", "--reasoning", "on", "--reasoning", "auto"],
+         "--reasoning", "--reasoning, --reasoning"),
+        (["--load-mode", "none", "--reasoning", "on", "-rea", "auto"],
+         "--reasoning", "--reasoning, -rea"),
+        (["--load-mode", "none", "--load_mode", "mmap", "--reasoning", "on"],
+         "--load-mode", "--load-mode, --load_mode"),
+        (["--load-mode", "none", "-lm", "mmap", "--reasoning", "on"],
+         "--load-mode", "--load-mode, -lm"),
+        ([*ARGS, "--reasoning-budget", "4096"],
+         "--reasoning-budget", "--reasoning-budget, --reasoning-budget"),
+    ],
+)  # fmt: skip
+def test_a_repeated_or_aliased_pair_is_refused(args: list[str], flag: str, written: str) -> None:
+    """b12246 applies every occurrence of an option in turn and warns only when one name
+    repeats as written, so each of these would start and apply the later value last."""
+    with pytest.raises(ServiceError, match=re.escape(f"holds {flag} 2 times ({written})")):
+        service_flags(_with(server_args=args), Path("/m.gguf"), SOCK)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-lm", "none", "-rea", "on"],
+        ["--load_mode", "none", "--reasoning", "off"],
+        ["--load-mode", "none", "--reasoning", "on", "--reasoning-budget", "-1", "-n", "-1"],
+    ],
+)
+def test_a_rule_is_read_in_every_spelling_and_a_number_is_a_value(args: list[str]) -> None:
+    """``-lm none`` is ``--load-mode none`` to b12246, so the rules read it, and the entry's
+    own words are what run. ``-1`` twice is two values (no budget, no limit), not an option."""
+    assert service_flags(_with(server_args=args), Path("/m.gguf"), SOCK)[8:-6] == args
 
 
 def test_a_socket_path_of_exactly_107_bytes_is_accepted() -> None:
@@ -293,11 +338,30 @@ def test_a_pin_or_directory_that_cannot_be_read_is_refused(
         verify_weights(entry, d)
 
 
-def test_an_unreadable_file_is_refused_not_raised(tmp_path: Path) -> None:
+def test_an_unreadable_file_is_found_before_any_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every pinned file is opened, then every size compared, before any file is hashed: a
+    file the account cannot open (exit 3, which the launcher retries) or of the wrong size is
+    reported without hashing the files before it, which every retry would hash again."""
     entry, d, files = _weights(tmp_path)
+    hashed: list[Path] = []
+    real = service._sha256
+
+    def recorded(path: Path) -> str:
+        hashed.append(path)
+        return real(path)
+
+    monkeypatch.setattr(service, "_sha256", recorded)
     files[1].chmod(0)
     try:
-        with pytest.raises(ServiceError, match="cannot read .*00002.gguf"):
+        with pytest.raises(WeightsUnreadable, match="cannot read .*00002.gguf"):
             verify_weights(entry, d)
     finally:
         files[1].chmod(0o600)
+    assert hashed == []
+    files[0].write_bytes(b"first filE")  # same size, would fail its sha256
+    files[1].write_bytes(b"short")
+    with pytest.raises(ServiceError, match="00002.gguf is 5 bytes"):
+        verify_weights(entry, d)
+    assert hashed == []
