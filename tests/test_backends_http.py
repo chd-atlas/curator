@@ -347,6 +347,9 @@ class _Hits(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.do_GET()
+
+    def do_GET(self) -> None:
         self.hits.append(self.headers.get("x-api-key") or self.headers.get("authorization") or "")
         self.send_response(302 if self.location else 200)
         if self.location:
@@ -380,7 +383,7 @@ def two_servers() -> Any:
 def test_the_default_transport_never_sends_a_key_to_a_redirect_target(
     monkeypatch: pytest.MonkeyPatch, two_servers: Any
 ) -> None:
-    from chd_curator.backends.base import urllib_post
+    from chd_curator.backends.base import urllib_get, urllib_post
 
     url, a, b = two_servers
     monkeypatch.setenv("K", KEY)
@@ -390,7 +393,10 @@ def test_the_default_transport_never_sends_a_key_to_a_redirect_target(
     # The Anthropic URL is a constant, so its default transport is called directly.
     status, _, _ = urllib_post(url + "/v1/messages", {"x-api-key": KEY}, b"{}", 5.0)
     assert status == 302
-    assert a.hits == [f"Bearer {KEY}", KEY]
+    # The preflight's GET transport (llama.cpp's /props) goes through the same opener.
+    got, _, _ = urllib_get(url + "/props", {"authorization": f"Bearer {KEY}"}, 5.0)
+    assert got == 302
+    assert a.hits == [f"Bearer {KEY}", KEY, f"Bearer {KEY}"]
     assert b.hits == [] and KEY not in str(info.value)
 
 

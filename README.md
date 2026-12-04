@@ -20,7 +20,7 @@ NCBI expects anyone who reproduces or redistributes it to follow the copyright h
 ## Install
 
 ```bash
-uv tool install git+https://github.com/chd-atlas/curator@v0.1.6.11
+uv tool install git+https://github.com/chd-atlas/curator@v0.1.6.12
 ```
 
 Then, in Claude Code:
@@ -39,7 +39,7 @@ measured here). On an older version, add the marketplace first:
 
 ## Run
 
-Exit status, for every `chd-curator` command: 0 done; 1 a runtime failure or a content refusal (for example an answer a service gave that curator cannot use); 2 a bad argument or an input file the command was told to use, an unknown gene, a configuration (except setting both `CHD_CURATOR_HTTP_CASSETTE` and `CHD_CURATOR_HTTP_RECORD`, the test-only HTTP cassette variables: that `HttpConfigError` is not caught and stops with a traceback, exit 1), an unqualified model, or a write the atlas's checks refuse (a schema error, an anchor, an approval changed, a file changed since it was read); 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model backend still failing after `ask`'s backoff (a gateway unreachable or answering HTTP 429 or 5xx; a claude_code call timing out, or the `claude` CLI reporting an API error of HTTP 429, 5xx or a failed connection; or the claude CLI version check timing out in `ask`'s preflight). A pipeline can read 75 as infrastructure and 1 as content for `chd-curator` commands; `serve-and-ask.sh` has its own exits, `ask`'s code, 2 for a bad argument or an interpreter that cannot import the chd_curator package, and 1 when its llama-server dies or is not healthy in time, which a caller maps to an outage itself. For claude_code the CLI retries inside each call before it reports (170 to 187 s per call, measured with claude 2.1.332), and `ask` then repeats the call after 5, 20 and 60 s, so an outage that persists takes up to four such calls before the request gets its error row. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
+Exit status, for every `chd-curator` command: 0 done; 1 a runtime failure or a content refusal (for example an answer a service gave that curator cannot use); 2 a bad argument or an input file the command was told to use, an unknown gene, a configuration (except setting both `CHD_CURATOR_HTTP_CASSETTE` and `CHD_CURATOR_HTTP_RECORD`, the test-only HTTP cassette variables: that `HttpConfigError` is not caught and stops with a traceback, exit 1), an unqualified model, or a write the atlas's checks refuse (a schema error, an anchor, an approval changed, a file changed since it was read); 75 an outage, meaning PubMed or VariantValidator unreachable or answering HTTP 429 or 5xx, or a model backend still failing after `ask`'s backoff (a gateway unreachable or answering HTTP 429 or 5xx; a claude_code call timing out, or the `claude` CLI reporting an API error of HTTP 429, 5xx or a failed connection), or `ask`'s preflight failing once, before any request and with no retry, on the claude CLI version check timing out or a llama.cpp server's `/props` unreachable or answering HTTP 429 or 5xx (as it does while its model loads). A pipeline can read 75 as infrastructure and 1 as content for `chd-curator` commands; `serve-and-ask.sh` has its own exits, `ask`'s code, 2 for a bad argument or an interpreter that cannot import the chd_curator package, and 1 when its llama-server dies or is not healthy in time, which a caller maps to an outage itself. For claude_code the CLI retries inside each call before it reports (170 to 187 s per call, measured with claude 2.1.332), and `ask` then repeats the call after 5, 20 and 60 s, so an outage that persists takes up to four such calls before the request gets its error row. Curator's PubMed and VariantValidator clients do not retry, so 75 comes at the first failure; `triage-apply`'s "hit(s) still await the check" stays 1, because the row does not say why a hit is owed.
 
 Run from the root of an atlas checkout. `search`, `abstracts`, `texts`, `diff`, `normalise`, `synthesis`,
 `batch`, `merge`, `compare`, `assemble`, `check-batch`, `read-requests`, `triage-requests`,
@@ -807,7 +807,7 @@ or `reference` for that role; `fail` and absent are refused. The key is the kind
 hash of every setting that is not transport (base_url, timeout_seconds, dir), so a changed
 setting is a different, unqualified model. The settings are the recorded identity of the
 configuration, not what the backend sends: the HTTP backends always send temperature 0 (and
-the openai_compat backend seed 0), and a local server's flags, server_args, are what `serve-and-ask.sh` runs. A role the local server runs (`serve-and-ask.sh`) also needs settings.server_args; the full-role example's screen, which points at a remote base_url, has none. `extract` and `blind-read` must be different models.
+the openai_compat backend seed 0), and a local server's flags, server_args, are what `serve-and-ask.sh` runs. A role the local server runs (`serve-and-ask.sh`) also needs settings.server_args; the full-role example's screen, which points at a remote base_url, has none. For a role whose settings.engine.name is `llama.cpp`, `ask` reads the server's `/props` before any request; base_url must end in `/v1` or `/v1/` (any other is refused, exit 2). It refuses (exit 2), sending nothing, a server whose alias is not the role's key or whose slots, context per slot, llama.cpp commit or first weight file are not the role's; a `/props` that is unreachable or answers HTTP 429 or 5xx, as while the model loads, stops the run before any request as an outage (exit 75, no retry). `extract` and `blind-read` must be different models.
 replay (recorded files) and fake (answers scripted in the site config's settings.answers) backends need no entry. The full-role example's screen model is a placeholder that is not in the register, so its triage-screen role runs shadowed (`--shadow-role triage-screen`) until a model qualifies. An `anthropic` backend needs its own register entry before `ask` accepts it; today's reference entries are all claude_code.
 
 ```bash
@@ -1046,7 +1046,7 @@ when it does not).
 
 A site that answers `triage-screen` with a local llama.cpp server runs it inside one task or one
 cluster job; `chd-curator job-script <name>` prints the path of a packaged script (an unknown name
-exits 2 and lists the three), and each is run as `bash <path>`:
+exits 2 and lists them all); the three below are each run as `bash <path>`:
 
 ```bash
 script="$(chd-curator job-script serve-and-ask.sh)"
@@ -1067,6 +1067,14 @@ internet from a clone made beforehand; `cluster-ask.sbatch` wraps `serve-and-ask
 job. Each script's header lists the environment variables it reads. No script names a partition,
 account or path: those come from `sbatch` options and the environment. `chd-curator job-script` writes
 nothing and no approval.
+
+The group's model service runs the screen's model on one node for everyone. `serve-model.sh`
+checks a settings file and runs one register entry's server on a Unix socket, and
+`model-service.service` is the systemd user unit that runs it; members reach it through two more
+packaged scripts run with `python3`: `model-relay.py`, the forced command of a member's ssh key on
+the node, and `model-tunnel.py`, a local port on the member's machine whose every connection is one
+`ssh -T` session. [docs/model-service.md](docs/model-service.md) says how to use it and how to run
+it.
 
 ### Reporting a run
 

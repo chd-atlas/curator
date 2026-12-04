@@ -7,11 +7,14 @@ validate, retry, cache. Nothing is guessed: a request that cannot be assembled, 
 an unqualified model (``--shadow`` lifts that for ``triage-screen`` only), a ``check-batch``
 request that does not fit its run and a configuration that would fail every request
 (``_preflight``) are all refused (``AskUsageError``, exit 2) before the first call, except that
-``claude --version`` timing out is ``AskOutage`` (exit 75, an outage, not a configuration
+``claude --version`` timing out, or a llama.cpp server's ``/props`` unreachable or answering 429
+or 5xx (503 while its model loads), is ``AskOutage`` (exit 75, an outage, not a configuration
 error). A run whose error rows are all of the kind whose transient errors outlasted the backoff
 (``AskSummary.transient_failed`` equals ``failed``) exits 75 at the command, else 1. A refused
 credential (HTTP 401 or 403, ``ConfigurationError``) stops the run: no further call, the answers
-file written with an error row for every request not asked, then ``AskStopped`` (exit 2).
+file written with an error row for every request not asked, then ``AskStopped`` (exit 2); one
+refused at the llama.cpp preflight, before any request, writes nothing (``AskUsageError``,
+exit 2).
 
 * **Cache.** ``<cache>/<role>/<sha256(model_key NUL input digest)>.json``, so a changed model
   or setting misses it. Only a validated answer is stored. A stored answer is validated again
@@ -572,10 +575,13 @@ def _run_one(c: _Ctx, r: _Req, ri: RoleInput, p: _Progress) -> Row:
 
 def _preflight(spec: BackendSpec, backend: Backend) -> None:
     """R-SWA-44: what would fail every request alike fails the command (exit 2) before the
-    first call, except an outage (exit 75, ``AskOutage``: the backend's own check timing out,
-    ``claude --version``): an unset or empty ``key_env`` variable (named, never its value), an
-    anthropic backend with no ``key_env``, and the backend's own ``preflight`` (``claude_code``:
-    a cluster job variable, or ``claude --version`` failing; ``replay``: no ``settings.dir``)."""
+    first call, except an outage (exit 75, ``AskOutage``: the backend's own check meeting a
+    transient error, ``claude --version`` timing out or a llama.cpp server still loading): an
+    unset or empty ``key_env`` variable (named, never its value), an anthropic backend with no
+    ``key_env``, and the backend's own ``preflight`` (``claude_code``: a cluster job variable,
+    or ``claude --version`` failing; ``replay``: no ``settings.dir``; ``openai_compat`` with a
+    llama.cpp engine: a server whose ``/props`` does not report what the role's ``model_key``
+    records)."""
     if spec.key_env is not None and not os.environ.get(spec.key_env):
         raise AskUsageError(f"{spec.id}: environment variable {spec.key_env} is not set")
     if spec.kind == "anthropic" and spec.key_env is None:

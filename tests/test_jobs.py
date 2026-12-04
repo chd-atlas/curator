@@ -328,26 +328,31 @@ def test_job_script_prints_the_path_of_each_packaged_script_and_refuses_others()
         done = runner.invoke(app, ["job-script", name])
         assert done.exit_code == 0 and Path(done.output.strip()) == JOBS / name
         assert Path(done.output.strip()).is_absolute()
-        assert os.access(JOBS / name, os.X_OK)
+        # A unit file is not run, and systemd warns about an executable one ("Configuration file
+        # %s is marked executable", a string in systemd 249's libsystemd-shared).
+        assert os.access(JOBS / name, os.X_OK) is (not name.endswith(".service"))
     bad = runner.invoke(app, ["job-script", "nope.sh"])
     assert bad.exit_code == 2
     assert all(name in bad.output for name in JOB_SCRIPTS)
     assert set(JOB_SCRIPTS) == {p.name for p in JOBS.iterdir()}
 
 
-@pytest.mark.parametrize("name", JOB_SCRIPTS)
+@pytest.mark.parametrize("name", [n for n in JOB_SCRIPTS if n.endswith((".sh", ".sbatch"))])
 def test_every_job_script_parses(name: str) -> None:
+    """bash's own parse; the Python scripts are held to Python 3.9 in ``test_model_tunnel.py``,
+    and the unit is read in ``test_serve_model.py``."""
     done = subprocess.run(["bash", "-n", str(JOBS / name)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 
 
 def test_the_scripts_commit_no_site_detail() -> None:
-    for name in JOB_SCRIPTS:
-        text = (JOBS / name).read_text()
-        assert not re.search(r"#SBATCH\s+--(partition|account|qos|mail|nodelist)", text), name
+    docs = HERE.parent / "docs" / "model-service.md"
+    for path in [*(JOBS / name for name in JOB_SCRIPTS), docs]:
+        text = path.read_text()
+        assert not re.search(r"#SBATCH\s+--(partition|account|qos|mail|nodelist)", text), path
         assert (
             not re.search(r"\$WORK\b", text) and "/home/" not in text and "/scratch" not in text
-        ), name
+        ), path
 
 
 def test_the_build_job_needs_its_inputs_and_pins_the_web_ui_version(tmp_path: Path) -> None:
@@ -778,3 +783,76 @@ def test_cores_prints_the_entrys_cores(tmp_path: Path) -> None:
     )  # fmt: skip
     assert done.returncode == 0 and done.stdout == "64\n"
     assert main(["cores", str(_site(tmp_path)), "triage-screen"]) == 2  # no settings.cores
+
+
+_MODEL_FILE = "DeepSeek-V4-Flash-0731-MXFP4-00001-of-00002.gguf"
+
+
+def _identified_site(tmp_path: Path) -> Path:
+    """`_site` whose role carries run 3's identity settings, so the preflight runs on it."""
+    site = _site(tmp_path)
+    site.write_text(site.read_text().replace(
+        "      json_schema: true\n",
+        "      json_schema: true\n      slots: 4\n      context_per_slot: 8192\n"
+        "      engine:\n        name: llama.cpp\n"
+        "        commit: 78ffbaa18533c2ed51eab2ef5ae0702330efc3e9\n"
+        "      weights:\n        files:\n          - name: \"\u2026-MXFP4-00001-of-00002.gguf\"\n",
+        1,
+    ))  # fmt: skip
+    return site
+
+
+def _serve_identified(
+    tmp_path: Path, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    site = _identified_site(tmp_path)
+    done = subprocess.run(
+        ["bash", str(SERVE), "--site", str(site), "--role", "triage-screen",
+         "--model-file", str(tmp_path / _MODEL_FILE), "--",
+         "--requests", str(_requests(tmp_path, 1)), "--answers", str(tmp_path / "answers.jsonl"),
+         "--root", str(RULES_ROOT), "--shadow"],
+        env=env, capture_output=True, text=True, timeout=90,
+    )  # fmt: skip
+    return done, site
+
+
+def test_the_server_is_started_with_the_roles_model_key_as_alias(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    """The cluster route's server answers the identity check only if it is named by the key of
+    the role it serves (not another role's, whose settings differ)."""
+    done = _run(tmp_path, kit, requests=1)
+    assert done.returncode == 0, done.stdout + done.stderr
+    words = (tmp_path / "stub.args").read_text().split()
+    key = model_key(load_site(_site(tmp_path)).roles["triage-screen"])
+    assert words[words.index("--alias") + 1] == key
+    assert key != model_key(load_site(_site(tmp_path)).roles["judge"])
+
+
+def test_a_server_whose_slots_differ_from_the_entry_is_refused_before_any_request(
+    tmp_path: Path, kit: dict[str, str]
+) -> None:
+    done, _ = _serve_identified(tmp_path, {**kit, "SERVE_SLOTS": "2"})
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "total_slots is 2, not 4" in done.stdout + done.stderr
+    log = tmp_path / "requests.log"
+    assert not log.exists() or log.read_text() == ""
+
+
+def test_a_server_matching_the_entry_answers(tmp_path: Path, kit: dict[str, str]) -> None:
+    done, _ = _serve_identified(tmp_path, kit)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len((tmp_path / "requests.log").read_text().splitlines()) == 1
+
+
+def test_model_key_prints_the_roles_key_and_refuses_an_unknown_role(tmp_path: Path) -> None:
+    from chd_curator.jobs import main
+
+    site = _site(tmp_path)
+    done = subprocess.run(
+        [sys.executable, "-m", "chd_curator.jobs", "model-key", str(site), "judge"],
+        capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert done.returncode == 0
+    assert done.stdout == model_key(load_site(site).roles["judge"]) + "\n"
+    assert main(["model-key", str(site), "nope"]) == 2
