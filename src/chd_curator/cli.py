@@ -67,6 +67,7 @@ from chd_curator.atlas import (
     default_atlas_cli,
     digests,
     frame,
+    mane_protein_sequence,
     plain,
     run_validate,
     schema_validator,
@@ -76,7 +77,13 @@ from chd_curator.decisions import ExportError, decisions_from_export
 from chd_curator.diff import DiffError, diff_findings, parse_findings_file, stripped
 from chd_curator.exits import EXIT_OUTAGE
 from chd_curator.fs import write_bytes_atomically
-from chd_curator.hgvs import names_a_residue, protein_key, same_protein_change, three_letter
+from chd_curator.hgvs import (
+    named_residues,
+    names_a_residue,
+    protein_key,
+    same_protein_change,
+    three_letter,
+)
 from chd_curator.pubmed import Fetch, PubMedError, PubMedUnavailable, urllib_fetch
 from chd_curator.quotes import LONG_QUOTE_WORDS, check_quotes, write_quotes
 from chd_curator.records import (
@@ -471,12 +478,33 @@ def _note(variant: dict[str, Any], new: str) -> str:
     return f"{old}; {new}" if old else new
 
 
+def _residue_problem(paper: str, sequence: str, protein: str) -> str | None:
+    """Why `protein` (its `sequence`) does not carry the residues the paper's `p.` names, in the
+    atlas's LIT019 words, or None when it carries them all. A stop named one past the last residue
+    is the stop codon, which the sequence does not spell (as LIT019 reads it)."""
+    residues = named_residues(paper)
+    if not residues:
+        return "names no residue this check can read"
+    length = len(sequence)
+    for residue, position in residues:
+        if residue == "*" and position == length + 1:
+            continue
+        if position < 1:
+            return f"names {residue} at {position}, before the first residue of {protein}"
+        if position > length:
+            return f"names {residue} at {position}, past the end of {protein} ({length} residues)"
+        if sequence[position - 1] != residue:
+            return f"names {residue} at {position} but {protein} has {sequence[position - 1]}"
+    return None
+
+
 def _decide(
     variant: dict[str, Any],
     result: variantvalidator.Placed | variantvalidator.Refused,
     description: str,
     mane: Frame,
     reading: str | None = None,
+    sequence: str = "",
 ) -> tuple[dict[str, Any], str]:
     """The fields to write for one variant, and the line to print about it.
 
@@ -522,13 +550,21 @@ def _decide(
         and paper is not None
         and names_a_residue(paper)
     ):
-        kept = f"{mane.protein}:p.({three_letter(paper)})"
-        message += f"; kept the paper's {kept}, run chd-atlas validate to check its residue"
         # R-P2-5: the paper names no protein accession and the atlas holds none but MANE's, so a
-        # `p.` the paper numbered on another transcript is kept on MANE's protein, said so.
-        named = reported.get("transcript")
-        if not _on_mane(named, mane):
-            note += f"; the paper's p. is numbered on {named}; kept on {mane.protein}"
+        # `p.` the paper numbered on another transcript is kept on MANE's protein, said so; but
+        # only where MANE's protein carries every residue it names (owner, 2026-12-03): one it
+        # does not is the atlas's LIT019, an error that stops the review page, so it is not kept.
+        candidate = f"p.({three_letter(paper)})"
+        problem = _residue_problem(paper, sequence, mane.protein)
+        if problem is None:
+            kept = f"{mane.protein}:{candidate}"
+            message += f"; kept the paper's {kept}, whose residues {mane.protein} carries"
+            named = reported.get("transcript")
+            if not _on_mane(named, mane):
+                note += f"; the paper's p. is numbered on {named}; kept on {mane.protein}"
+        else:
+            note += f"; the paper's {candidate} {problem}, so it is not kept"
+            message += f"; the paper's p. is not kept: it {problem}"
     fields = {
         "placement": "unplaced",
         "hgvs_c": None,
@@ -685,6 +721,7 @@ def normalise(
     _require_root(root)
     try:
         mane = frame(root, symbol, _atlas_cli(root, atlas_cli))
+        sequence = mane_protein_sequence(root, mane.protein)
         validator = schema_validator(root, "gene_literature_file")
     except AtlasError as exc:
         raise _fail(str(exc), 2) from None
@@ -765,7 +802,7 @@ def normalise(
                         1,
                     )
                 metadata = seen
-            fields, message = _decide(variant, result, description, mane, reading)
+            fields, message = _decide(variant, result, description, mane, reading, sequence)
             if reading is not None:
                 message += f"; {reading}"
             changes[(str(finding["id"]), variant["id"])] = fields
