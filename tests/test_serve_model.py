@@ -325,8 +325,9 @@ def test_a_llama_cpp_config_file_is_refused(kit: Kit, where: str) -> None:
 
 
 def test_an_unset_home_is_refused_not_a_crash(kit: Kit) -> None:
-    """Without the check ``set -u`` would exit 1, which the unit retries every minute; a HOME that
-    is not set is a configuration error (exit 2) the operator has to fix."""
+    """Without the check ``set -u`` would exit 1, which the unit retries each minute, up to five
+    starts an hour; a HOME that is not set is a configuration error (exit 2) the operator has to
+    fix."""
     del kit.env["HOME"]
     done = _run(kit)
     assert done.returncode == 2, done.stderr
@@ -385,10 +386,10 @@ def test_a_changed_image_starts_nothing(kit: Kit) -> None:
 
 @pytest.mark.parametrize("folder", ["missing", "mode 000"])
 def test_a_weights_folder_that_cannot_be_read_is_retried(kit: Kit, folder: str) -> None:
-    """Exit 1, which the unit restarts: at boot, or after a power cut, the share may not be
-    mounted yet. Without this check a missing folder under real singularity fails the bind
-    (exit 2, no restart); an unreadable one already gives exit 3, so exit 1, through service.py,
-    and the check buys an earlier refusal and a clearer message there."""
+    """Exit 1, which the unit restarts (up to five starts an hour): at boot, or after a power cut,
+    the share may not be mounted yet. Without this check a missing folder under real singularity
+    fails the bind (exit 2, no restart); an unreadable one already gives exit 3, so exit 1, through
+    service.py, and the check buys an earlier refusal and a clearer message there."""
     if folder == "missing":
         _write_env(kit, WEIGHTS_DIR=str(kit.tmp / "absent"))
     else:
@@ -612,6 +613,11 @@ def test_the_unit_runs_the_launcher_and_restarts_on_failure() -> None:
     # Exit 2 is the launcher's configuration refusal (a weights mismatch among them, which would
     # read ~155 GB again every minute): it waits for the operator. Crashes and exit 1 restart.
     assert service["RestartPreventExitStatus"] == "2"
+    # Each start re-hashes ~155 GB, so a server that fails the same way after every start would
+    # re-read it forever. Five starts an hour bound that loop; the cost is that a share not
+    # mounted yet gets about five minutes of retries. Both belong in [Unit] (systemd.unit(5)).
+    assert unit["Unit"]["StartLimitIntervalSec"] == "1h"
+    assert unit["Unit"]["StartLimitBurst"] == "5"
     assert unit["Install"]["WantedBy"] == "default.target"
     assert {"serve-model.sh", "model-service.service"} <= set(JOB_SCRIPTS)
 

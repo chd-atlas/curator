@@ -288,18 +288,28 @@ which an unprivileged account cannot read. Root then reads them with `journalctl
 `systemctl --user stop model-service` stops it;
 `systemctl --user restart model-service` runs it again after `service.env`, the image or the
 weights changed. The unit has `Restart=on-failure`, `RestartSec=60` and
-`RestartPreventExitStatus=2` (systemd.service(5)):
+`RestartPreventExitStatus=2` (systemd.service(5)), and `StartLimitIntervalSec=1h` and
+`StartLimitBurst=5` in `[Unit]` (systemd.unit(5)):
 
 - an exit-2 refusal (a configuration error, a weights mismatch among them) stops the service until
   the operator fixes the cause and runs `systemctl --user restart model-service`;
 - an exit-1 refusal (a weights folder or weight file that cannot be read while the share is not
   mounted, a server already on the socket) is retried a minute later, so it repeats in the log
-  every minute until its cause is gone;
+  every minute, at most five times in an hour (the cap, below);
 - a server that exits with any status but 0 or 2, or is killed by SIGKILL (the OOM killer, say),
-  is started again a minute later;
+  is started again a minute later, under the same cap;
 - a server stopped by SIGTERM, SIGINT, SIGHUP or SIGPIPE (a plain `kill <pid>` sends SIGTERM) is
   not: systemd counts those signals, like status 0, as a clean exit. How llama-server itself ends
   on SIGTERM has not been measured. A `stop` is never restarted.
+
+The cap exists because each start re-checks ~155 GB of weights, so a server that fails the same
+way after every start would re-read them forever. A unit started more than five times within an
+hour is refused further starts and stays failed, with result `start-limit-hit`; manual starts
+count too (systemd.unit(5); documented behaviour, not measured on the node). `systemctl --user
+status model-service` shows it. The operator fixes the cause, then runs
+`systemctl --user reset-failed model-service` and `systemctl --user start model-service`. The
+trade-off: a crash loop costs at most five re-checks of the weights an hour, and a share that is
+not mounted within about five minutes of a start needs a manual start.
 
 ### Adding a member
 
