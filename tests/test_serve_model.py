@@ -297,30 +297,57 @@ def test_a_variable_cleanenv_would_still_pass_starts_nothing(
     assert not kit.log.exists() and not kit.pidfile.exists()
 
 
-@pytest.mark.parametrize("where", ["home", "xdg"])
+@pytest.mark.parametrize("where", ["home", "xdg", "home dangling symlink"])
 def test_a_llama_cpp_config_file_is_refused(kit: Kit, where: str) -> None:
     """llama.cpp applies ``config.ini`` from ``${XDG_CONFIG_HOME:-$HOME/.config}/llama.cpp``
     before the environment and the command line, and singularity binds the account's home even
-    under ``--cleanenv`` (which keeps ``HOME``), so such a file would set whatever the command
-    line leaves unset while the answers keep the entry's model key. Both places are checked: the
-    ``$HOME/.config`` one is read when ``XDG_CONFIG_HOME`` is unset, and the XDG one when set."""
+    under ``--cleanenv`` (which sets ``HOME`` inside to the account's home), so such a file
+    would set whatever the command line leaves unset while the answers keep the entry's model
+    key. The ``$HOME/.config`` one is checked always; the XDG one too when ``XDG_CONFIG_HOME``
+    is set, a conservative over-refusal (``--cleanenv`` drops that variable, so llama.cpp inside
+    never sees it). A dangling symlink counts: the ``-L`` branch is what refuses it."""
     home = kit.tmp / "home"
     xdg = kit.tmp / "xdg"
-    folder = (home / ".config") if where == "home" else xdg
+    folder = (home / ".config") if where.startswith("home") else xdg
     if where == "xdg":
         kit.env["XDG_CONFIG_HOME"] = str(xdg)
     (folder / "llama.cpp").mkdir(parents=True)
     config = folder / "llama.cpp" / "config.ini"
-    config.write_text("[*]\nthreads-batch = 3\n")
+    if where.endswith("dangling symlink"):
+        config.symlink_to(kit.tmp / "nowhere.ini")
+        assert not config.exists()
+    else:
+        config.write_text("[*]\nthreads-batch = 3\n")
     done = _run(kit)
     assert done.returncode == 2, done.stderr
     assert str(config) in done.stderr
     assert not kit.log.exists() and not kit.pidfile.exists()
 
 
+def test_an_unset_home_is_refused_not_a_crash(kit: Kit) -> None:
+    """Without the check ``set -u`` would exit 1, which the unit retries every minute; a HOME that
+    is not set is a configuration error (exit 2) the operator has to fix."""
+    del kit.env["HOME"]
+    done = _run(kit)
+    assert done.returncode == 2, done.stderr
+    assert "HOME is not set" in done.stderr
+    assert not kit.log.exists() and not kit.pidfile.exists()
+
+
+def test_an_ifs_set_by_the_settings_file_does_not_hide_an_exported_variable(kit: Kit) -> None:
+    """The settings file is sourced, so it can set ``IFS``; a check that split ``declare -p``
+    output with ``read`` then took the attributes from the wrong field and skipped the export."""
+    kit.env_file.write_text(kit.env_file.read_text() + "IFS=:\nexport SINGULARITYENV_X=1\n")
+    done = _run(kit)
+    assert done.returncode == 2, done.stderr
+    assert "SINGULARITYENV_X is exported" in done.stderr
+    assert not kit.log.exists() and not kit.pidfile.exists()
+
+
 def test_only_an_exported_singularityenv_variable_is_refused(kit: Kit) -> None:
-    """A variable set in the settings file without ``export`` never reaches singularity, so it is
-    not refused (the loop used to list shell variables too); the same one exported is."""
+    """A variable set in the settings file without ``export`` (and not already exported by the
+    launcher's environment) never reaches singularity, so it is not refused (the loop used to
+    list shell variables too); the same one exported is."""
     kit.env_file.write_text(kit.env_file.read_text() + "SINGULARITYENV_X=1\n")
     proc = _start(kit)
     _props(kit, proc)  # started: no refusal

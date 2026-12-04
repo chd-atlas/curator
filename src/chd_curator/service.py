@@ -238,7 +238,8 @@ def service_flags(entry: Entry, model: Path, socket: Path) -> list[str]:
         if len(written) > 1:
             raise ServiceError(
                 f"entry {entry.name!r}: server_args holds {flag} {len(written)} times "
-                f"({', '.join(written)}); llama.cpp applies each in turn, so the last overrides"
+                f"({', '.join(written)}); llama.cpp applies each in turn, so a later one "
+                "overrides or adds to an earlier one"
             )
     if not _has_pair(read, "--load-mode", ("none",)):
         raise ServiceError(f"entry {entry.name!r}: server_args must hold '--load-mode none'")

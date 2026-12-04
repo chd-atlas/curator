@@ -241,26 +241,33 @@ SLY_KEY = "zz'\"\\-distinctive-7c1"  # a quote of each kind and a backslash
 
 
 @pytest.mark.parametrize(
-    ("served", "shown"),
+    ("field", "served", "shown"),
     [
-        (f"Bearer {SLY_KEY}", "'Bearer [redacted]'"),
-        ([f"Bearer {SLY_KEY}"], "['Bearer [redacted]']"),
-        ({SLY_KEY: 1}, "{'[redacted]': 1}"),
+        ("model_alias", f"Bearer {SLY_KEY}", "'Bearer [redacted]'"),
+        ("model_alias", [f"Bearer {SLY_KEY}"], "['Bearer [redacted]']"),
+        ("model_alias", {SLY_KEY: 1}, "{'[redacted]': 1}"),
+        ("build_info", f"Bearer {SLY_KEY}", "'Bearer [redacted]'"),
+        ("build_info", [f"Bearer {SLY_KEY}"], "['Bearer [redacted]']"),
+        ("model_path", f"/w/{SLY_KEY}", "'/w/[redacted]'"),
     ],
 )
 def test_the_refusal_scrubs_the_key_inside_a_repr(
-    monkeypatch: pytest.MonkeyPatch, served: Any, shown: str
+    monkeypatch: pytest.MonkeyPatch, field: str, served: Any, shown: str
 ) -> None:
-    """``repr`` escapes a backslash and a quote, so a key holding them is not in the quoted
-    text a scrub of the message searches: the key leaves the server's value (a string, a list's
-    strings, an object's keys) before the value is quoted."""
+    """``repr`` escapes a backslash, and a quote when it matches the delimiter it picks, so a key
+    holding them may not be in the quoted text a scrub of the message searches: the key leaves
+    the server's value (a string, a list's strings, an object's keys) before the value is
+    quoted, at every call site that quotes one: ``model_alias``, a ``build_info`` of the wrong
+    shape and ``model_path``. The fourth site, a ``build_info`` of the right shape with the wrong
+    commit, cannot echo a key: ``b<digits>-<hex>`` holds no quote, backslash or letter beyond
+    ``a-f``, so there is no case to test for it."""
     monkeypatch.setenv("K", SLY_KEY)
-    get = FakeGet(ok({**GOOD, "model_alias": served}))
+    get = FakeGet(ok({**GOOD, field: served}))
     with pytest.raises(BackendError) as info:
         OpenAICompat(run3_spec(key_env="K"), get=get).preflight()
-    head = f"run3: the server at http://127.0.0.1:9/props is not {RUN3.model_key}: "
-    assert str(info.value) == head + f"model_alias is {shown}, not '{RUN3.model_key}'"
-    assert "distinctive" not in str(info.value)
+    message = str(info.value)
+    assert f"{field} is {shown}, not " in message
+    assert "distinctive" not in message
 
 
 def test_the_token_is_sent_when_one_is_set(monkeypatch: pytest.MonkeyPatch) -> None:

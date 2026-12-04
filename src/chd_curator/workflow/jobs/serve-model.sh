@@ -24,8 +24,9 @@
 #
 # Every check runs before anything starts, and a check that fails starts nothing:
 #   exit 2  no ENV_FILE, a relative one, or one that cannot be read; a setting missing or empty;
-#           a variable SINGULARITYENV_* or APPTAINERENV_* set (--cleanenv would pass it on); a
-#           tool missing (curl, singularity, sha256sum, stat; taskset with CPUS, numactl with
+#           a variable SINGULARITYENV_* or APPTAINERENV_* exported (--cleanenv would pass it on);
+#           a llama.cpp config.ini at $HOME/.config/llama.cpp/ (or $XDG_CONFIG_HOME/llama.cpp/
+#           when set); HOME not set; a tool missing (curl, singularity, sha256sum, stat; taskset with CPUS, numactl with
 #           NUMACTL); the socket's folder missing, not the running user's or not mode 700;
 #           something at SOCKET that is not a socket; a curl that cannot run the check (exit 2,
 #           4, 126 or 127: too old for --unix-socket, say); the entry's flags refused (`python
@@ -66,18 +67,25 @@ done
 # --cleanenv still hands the container each exported SINGULARITYENV_X (and, under apptainer,
 # APPTAINERENV_X) as X, so such a variable could reach the server: none may be exported. Bash's own
 # expansion lists the names; `compgen` is missing from a bash built without programmable
-# completion. The expansion also lists shell variables set without `export` (in the settings
-# file, say), which singularity never sees: only the export attribute in `declare -p` counts.
+# completion. The expansion also lists shell variables that are not exported, which singularity
+# never sees (one set in the settings file without `export`, unless the launcher's own
+# environment already exported that name): only the export attribute (`${!name@a}`, which the
+# settings file's IFS cannot disturb) counts.
 for name in "${!SINGULARITYENV_@}" "${!APPTAINERENV_@}"; do
-  read -r _ attributes _ <<< "$(declare -p "$name")"
-  [[ "$attributes" == -*x* ]] || continue
-  die 2 "$name is exported; --cleanenv would pass it to the server"
+  [[ "${!name@a}" == *x* ]] || continue
+  case "$name" in
+    APPTAINERENV_*) die 2 "$name is exported; apptainer's --cleanenv would pass it to the server" ;;
+    *) die 2 "$name is exported; --cleanenv would pass it to the server" ;;
+  esac
 done
 # llama.cpp applies a config.ini before the environment and the command line, and singularity binds
-# the account's home even under --cleanenv (which keeps HOME, and drops XDG_CONFIG_HOME): such a
-# file would set what the flags leave unset while the answers keep the entry's model key. Both
-# places llama.cpp looks in for a user are checked: XDG_CONFIG_HOME, when this script's own
-# environment sets it, and HOME's .config. A HOME that is not set cannot be checked: refused.
+# the account's home even under --cleanenv: such a file would set what the flags leave unset while
+# the answers keep the entry's model key. Under --cleanenv singularity-ce 3.11.5 sets HOME inside
+# the container to the account's home (its passwd entry; read in the source, not measured on the
+# node), which this script's $HOME equals under the systemd unit and under the doc's `sudo -iu`.
+# XDG_CONFIG_HOME is not among the variables --cleanenv always passes, so llama.cpp inside the
+# container never sees it: checking it is a conservative over-refusal. A HOME that is not set
+# cannot be checked: refused.
 [[ -n "${HOME:-}" ]] || die 2 "HOME is not set, so llama.cpp's config file cannot be looked for"
 for config in "$HOME/.config/llama.cpp/config.ini" \
   ${XDG_CONFIG_HOME:+"$XDG_CONFIG_HOME/llama.cpp/config.ini"}; do

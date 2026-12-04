@@ -80,8 +80,8 @@ def identity_problems(props: Mapping[str, Any], spec: BackendSpec, secret: str |
     """Each way ``props`` differs from what ``spec`` records, one sentence each; none: a match.
 
     A server value a sentence quotes has ``secret`` (the role's key) removed before it is
-    quoted: ``repr`` escapes a backslash or a quote, and a key holding one would no longer be
-    found in the quoted text.
+    quoted: ``repr`` always escapes a backslash, and a quote when it matches the delimiter it
+    picks, so a key holding one may no longer be found in the quoted text.
     """
     settings = spec.settings
     problems: list[str] = []
