@@ -58,7 +58,7 @@ def test_packing_is_by_year_then_pmid_number_and_isolates_oversize_papers(tmp_pa
 
 @pytest.fixture(autouse=True)
 def _stub_atlas_cli(stub_atlas: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``batch`` resolves its symbol through ``literature target``, as ``merge`` does."""
+    """``batch`` resolves its symbol through ``literature frame``."""
     monkeypatch.setenv("CHD_ATLAS_CLI", str(stub_atlas))
 
 
@@ -177,6 +177,7 @@ def test_backfill_shows_the_curated_finding_without_its_approval_and_names_no_ru
     assert json.loads(p.batches_json.read_text())["fields"] == ["cohorts", "comparator"]
     manifest = (p.batches_dir / "batch-01.md").read_text()
     assert "Fields to re-read: cohorts, comparator\n" in manifest
+    assert "MANE Select frame: transcript NM_181486.4, protein NP_852259.1\n" in manifest
     assert "- id: CHDA:LIT:0009001\n" in manifest and "  screened: 1\n" in manifest
     assert "- title: A synthetic Holt-Oram family with a TBX5 frameshift.\n" in manifest
     for absent in ("approved_digest", "approved_by", "approved_on", "sha256:", "E.A.M"):

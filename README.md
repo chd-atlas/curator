@@ -451,7 +451,8 @@ normalise` (exit 0) or `UNEXPECTED ERRORS:` and each error line the validator pr
 expected (exit 1). The expected errors, which are not listed, are `LIT003` for a paper that is
 not a paper of the batch, `LIT011`, `LIT022`
 when its message ends `a mane variant needs hgvs_c`, `... grch38` or `... normalisation`, and
-`LIT025` when it ends `but the variant has no hgvs_p`. Warnings are never listed.
+`LIT025` when it ends `but the variant has no hgvs_p`. Warnings are never listed. A finding of the
+pass's own file is named by the id that file gives it, not by the number the copy gave it.
 
 The validator's answer is believed only when it exits 0 or 1, its last line is `N error(s), M
 warning(s)`, exactly N lines begin `ERROR [`, the exit code agrees with N (0 only for none), and
@@ -1064,7 +1065,7 @@ while the server process lives (a zombie counts as dead), runs `chd-curator ask`
 one-role site that differs from yours only in `settings.base_url` (so the register's key for the model is unchanged), stops
 the server, writes `<answers>.local-usage.json` beside the answers (the CPUs the task held, the
 seconds the server ran, the job id), and exits with `ask`'s code. `llama-build.sbatch` builds the server on a node without
-internet from a clone made beforehand; `cluster-ask.sbatch` wraps `serve-and-ask.sh` for one Slurm
+internet from a clone made beforehand, and records the clone's commit in it, which `ask` checks (one built that way before v0.1.6.13 reports `commit unknown`, is refused, and has to be built again); `cluster-ask.sbatch` wraps `serve-and-ask.sh` for one Slurm
 job. Each script's header lists the environment variables it reads. No script names a partition,
 account or path: those come from `sbatch` options and the environment. `chd-curator job-script` writes
 nothing and no approval.

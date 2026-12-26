@@ -508,7 +508,9 @@ def _problems(c: _Ctx, r: _Req, ri: RoleInput, parsed: Any, texts: list[str]) ->
 
 def _retry(c: _Ctx, ri: RoleInput, text: str, errors: list[str]) -> str:
     """The ``user`` text of the call after a refusal: the input, the refused answer where it fits
-    the context, and its errors."""
+    the context, and its errors. Half a surrogate pair in the answer, which no request can carry,
+    is shown as ``?``."""
+    text = text.encode("utf-8", "replace").decode("utf-8")
     refusal = "\n".join([_REFUSED, *errors, _END_REFUSED])
     previous = "\n".join([_PREVIOUS, text, _END_PREVIOUS])
     user = f"{ri.user}\n\n{previous}\n\n{refusal}\n\n{_AGAIN}"
