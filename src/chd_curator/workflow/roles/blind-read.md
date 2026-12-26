@@ -25,8 +25,10 @@ the marker to find the text the manifest describes, and quote only from it.
 
 The `registries` input holds the atlas's cohort and phenotype registries under the same
 marker, by their paths in the atlas: where the cited rules send you to one of those files,
-read it there. Where they send you to anything else you are not given (the burden mirror, the
-transcript frame a command prints), leave that check to the code steps that follow (merge,
+read it there. The manifest's `MANE Select frame:` line gives the transcript and the protein the
+cited rules have `chd-atlas literature frame` print: a name the rules want on the MANE protein or
+transcript is written on the one given there, version included. Where the rules send you to
+anything else you are not given (the burden mirror), leave that check to the code steps that follow (merge,
 normalise), and name in your `report` what you could not check.
 
 When the manifest's title line (`# Batch NN of run ...`) gives `mode new`, answer with the

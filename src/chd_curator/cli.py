@@ -1100,14 +1100,15 @@ def batch(
 
     SYMBOL may be an alias or a previous symbol: the run directory is named as typed and the
     literature file by the approved symbol. The budget is budget-kb x 1,000 bytes of main text per
-    batch. A manifest names each text, abstract and supplement by its path relative to --root
+    batch. A manifest names the gene's MANE Select transcript and protein with their versions, and
+    each text, abstract and supplement by its path relative to --root
     (`local/literature/texts/<digits>/fulltext.txt`), so it reads the same wherever the run was
     planned; an agent running from the atlas root opens the path from there. A supplement larger
     than the budget is named as a reading copy in the run folder: each table's first 5 rows and
     the rows naming the gene (its names in the atlas's mirrors/genes.tsv), the cuts marked; the
     summary line lists each. A backfill's summary
     line says how many findings its default selection left out for holding a declared field. Exit
-    2, nothing written, when the run is already batched, has no
+    2, nothing written, when the gene has no MANE Select, the run is already batched, has no
     texts.json, a selected paper has no text or year, a field is unknown, forbidden or one
     that compare does not compare as a field of its own, or a supplement over the budget cannot
     be read or its gene has no row in mirrors/genes.tsv.
@@ -1118,14 +1119,15 @@ def batch(
     paths = RunPaths(root, symbol, run)
     names = tuple(n.strip() for n in fields.split(",") if n.strip())
     try:
-        approved = target(root, symbol, _atlas_cli(root, atlas_cli)).symbol
+        mane = frame(root, symbol, _atlas_cli(root, atlas_cli))
         prepared = batch_module.prepare_batches(
             paths,
             "new" if mode == "new" else "backfill",
             names,
             tuple(findings),
             budget_kb * 1000,
-            approved,
+            mane.symbol,
+            mane,
         )
     except (AtlasError, batch_module.BatchError, RunFormatError) as exc:
         raise _fail(str(exc), 2) from None
@@ -1201,16 +1203,16 @@ def compare(
 
     Writes comparison.json and judging/judge-NN.md for each batch with something to judge. A
     re-run replaces the manifests, so a corrected verify file can be compared again. A manifest
-    names each text, abstract and supplement by its path relative to --root, as `batch` does.
-    Exit 2, nothing written, when the judges have already written decisions or findings, the run
-    has no merge.json, or a batch's blind pass is missing, misplaced or inconsistent. Exit 1 on an
-    OS error.
+    names the frame, and each text, abstract and supplement by its path relative to --root, as
+    `batch` does. Exit 2, nothing written, when the gene has no MANE Select, the judges have already
+    written decisions or findings, the run has no merge.json, or a batch's blind pass is missing,
+    misplaced or inconsistent. Exit 1 on an OS error.
     """
     _require_root(root)
     try:
-        approved = target(root, symbol, _atlas_cli(root, atlas_cli)).symbol
+        mane = frame(root, symbol, _atlas_cli(root, atlas_cli))
         paths = RunPaths(root, symbol, run)
-        prepared = compare_module.prepare(paths, approved)
+        prepared = compare_module.prepare(paths, mane.symbol, mane)
     except (AtlasError, compare_module.CompareError, RunFormatError, DiffError) as exc:
         raise _fail(str(exc), 2) from None
     except OSError as exc:

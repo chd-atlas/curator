@@ -252,6 +252,7 @@ def test_the_retry_carries_the_validators_errors_verbatim(tmp_path: Path) -> Non
     assert second.user.startswith(first.user)
     assert "reason: an excluded hit needs a reason other than none" in second.user
     assert second.user != first.user and rows[0]["attempts"] == 2
+    assert bad in second.user  # the answer the errors are about, so it can be corrected
     # the cache key is the original input's, not the retry's
     assert (
         rows[0]["input_digest"]
@@ -259,6 +260,31 @@ def test_the_retry_carries_the_validators_errors_verbatim(tmp_path: Path) -> Non
             "triage-screen", RULES_ROOT, {"gene": "TBX5", "hit": f"{PMID}\nA title"}
         ).digest
     )
+
+
+def test_each_retry_shows_the_answer_just_refused_and_no_earlier_one(tmp_path: Path) -> None:
+    b = spec({PMID: ["not json, first", "not json, second", triage()]})
+    _, rows, fake = run_ask(tmp_path, b, [PMID])
+    assert rows[0]["attempts"] == 3
+    second, third = fake.requests[1].user, fake.requests[2].user
+    assert "not json, first" in second
+    assert "not json, second" in third and "not json, first" not in third
+
+
+def test_a_refused_answer_that_would_not_fit_the_context_is_left_out_of_the_retry(
+    tmp_path: Path,
+) -> None:
+    """The retry then carries the errors alone, as it would without the answer: a small context
+    never turns a retry into a refusal of the input."""
+    long = "not json " * 4000
+    first = Fake(spec({PMID: [triage()]}))
+    run_ask(tmp_path, spec({PMID: [triage()]}), [PMID], fake=first)
+    fits = ask_module._estimate(first.requests[0].system, first.requests[0].user) + 100
+    b = spec({PMID: [long, triage()]}, context=fits + 500, max_tokens=100)
+    summary, rows, fake = run_ask(tmp_path, b, [PMID])
+    assert summary.failed == [] and rows[0]["attempts"] == 2
+    assert "not json not json" not in fake.requests[1].user
+    assert "the answer is not one JSON object" in fake.requests[1].user
 
 
 def test_an_input_larger_than_the_context_is_refused_before_any_call(tmp_path: Path) -> None:

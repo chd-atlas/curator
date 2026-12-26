@@ -97,6 +97,8 @@ def test_new_mode_writes_the_planned_batches_and_manifests(
     assert (p.batches_dir / "batch-01.md").read_text() == (
         "# Batch 01 of run r1 (gene TBX5, mode new)\n"
         "\n"
+        "MANE Select frame: transcript NM_181486.4, protein NP_852259.1\n"
+        "\n"
         "## PMID:91000002\n"
         "\n"
         "- year: 2021\n"

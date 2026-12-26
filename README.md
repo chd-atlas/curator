@@ -164,7 +164,8 @@ and each name must be a `Finding` property of the exported schema other than `id
 (`summary`, `locators`, `shares_probands_with` and `review_note`, which it ignores, and
 `review_status` and `review_settled_by`, which it reports only together as `review marks`); the manifest then
 lists the fields and each paper's findings as curated, with `approved_by`, `approved_on` and
-`approved_digest` left out because a reader needs none of them. A manifest gives each paper's text, abstract and
+`approved_digest` left out because a reader needs none of them. A manifest names the gene's MANE Select
+transcript and protein with their versions (`literature frame`; the models that read it run no command), and gives each paper's text, abstract and
 supplement paths (with sizes) relative to `--root`, as `local/literature/texts/<digits>/fulltext.txt`,
 never absolute, so the same run planned in two roots writes the same manifest (an agent running from the atlas
 root opens a path from there), and names no other file of the run but a reading copy.
@@ -184,7 +185,7 @@ gene: PMID:<n> <name> (K of R rows)`, and a
 backfill's default selection appends `; skipped N findings already holding a declared field` when
 it left any out. `<SYMBOL>` may be an alias or a previous symbol (the run directory is named as
 typed, the literature file by the approved symbol, as for `merge`). It writes the reading copies, then the manifests, and `batches.json` last, and exits 2 with nothing
-written when `batches.json` exists or `batches/` holds a file, `texts.json` is missing, a selected
+written when the gene has no MANE Select, `batches.json` exists or `batches/` holds a file, `texts.json` is missing, a selected
 paper is not in it or has neither text nor abstract or has no year, nothing is selected, a field
 is unknown or forbidden, an explicit `--findings` id already holds a declared field, or a
 supplement over the budget cannot be read or its gene has no row in `mirrors/genes.tsv`.
@@ -266,7 +267,7 @@ of a variant's phenotypes and the notation rules' fixes are never differences. R
 pseudo-field, `review marks`; `review_note` is not compared. A pair that differs in the span and
 another field lists only the other field. A backfill that declares a field the comparison never
 reads (`summary`, `locators`, the review fields) is refused, because every difference in it would
-read as agreement. A manifest names, for each differing pair and each unpaired finding, the paper's
+read as agreement. A manifest names the MANE Select frame, as `batch`'s does, and, for each differing pair and each unpaired finding, the paper's
 text, abstract and supplement paths (relative to `--root`, as `batch` writes them), each differing field as
 `<field>: first <json> | second <json>`, and both findings as YAML, the first as merged and
 without its approval. Example output: `compared 3 pairs: 1 agreed, 1 span only, 1 differ; 0 only
@@ -903,7 +904,7 @@ role's backend, parsed as one JSON object, validated against the role's answer s
 the judge with `--validate check-batch` through the batch check, which writes the answer as the
 batch's contract files under the run directory and, if it refuses, puts every path back as it was: the
 previous bytes, or no file), and retried
-at most twice with the errors appended. A model the register does not qualify, a repeated key and
+at most twice with the refused answer and its errors appended (the errors alone when the answer would not fit the context). A model the register does not qualify, a repeated key and
 an input that does not fit the backend's context are refused, never truncated. Exit 0 when every
 request has an answer, or with `--allow-errors`; otherwise 75 when every `error` row is a backend that stayed unreachable, answered HTTP 429 or 5xx or (claude_code) timed out or reported an API error of 429, 5xx or a failed connection through the backoff, else 1; 2 for a bad
 argument, an unqualified model (`--shadow` lifts that for `triage-screen` only) or a configuration

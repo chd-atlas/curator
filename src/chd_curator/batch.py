@@ -4,10 +4,10 @@ Planning (:func:`plan_batches`, which reads only the sizes of the papers' files)
 from the selection of papers and the manifests (:func:`prepare_batches`, :func:`write_plan`). Every
 refusal is a :class:`BatchError`, or a ``RunFormatError`` for a ``texts.json`` that is malformed,
 raised before anything is written, so a refused run leaves every file as it was. A manifest is
-what both blind readers open: it names the paper's texts and, for a backfill, the findings as
-curated, and names no other file of the run but a reading copy: a supplement larger than the
-budget is named as the copy ``reduce.py`` makes of it, recorded in ``batches.json``'s ``reduced``
-and written under ``batches/reduced/`` before the manifests.
+what both blind readers open: it names the gene's MANE Select frame, the paper's texts and, for a
+backfill, the findings as curated, and names no other file of the run but a reading copy: a
+supplement larger than the budget is named as the copy ``reduce.py`` makes of it, recorded in
+``batches.json``'s ``reduced`` and written under ``batches/reduced/`` before the manifests.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from typing import Any, Final
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from chd_curator.atlas import plain
+from chd_curator.atlas import Frame, plain
 from chd_curator.diff import DiffError, compared_fields, finding_schema
 from chd_curator.fs import write_bytes_atomically
 from chd_curator.records import is_empty, literature_path, pmid_key
@@ -189,8 +189,11 @@ def _manifest(
     mode: Mode,
     fields: Sequence[str],
     findings: Mapping[str, Any],
+    mane: Frame | None,
 ) -> str:
     lines = [f"# Batch {batch.id} of run {p.run_id} (gene {p.symbol}, mode {mode})", ""]
+    if mane is not None:
+        lines += mane.manifest_lines()
     if mode == "backfill":
         lines += [f"Fields to re-read: {', '.join(fields)}", ""]
     for pmid in batch.papers:
@@ -226,10 +229,12 @@ def prepare_batches(
     finding_ids: Sequence[str],
     budget_bytes: int,
     approved: str | None = None,
+    mane: Frame | None = None,
 ) -> Prepared:
     """Select the papers, plan the batches and render the manifests. Reads only. `approved` is
     the gene's approved symbol, which names its literature file (default: the run's own symbol,
-    which names only the run's directory)."""
+    which names only the run's directory). `mane` is the frame each manifest names (the command
+    always gives it; without it the manifests name none)."""
     if mode not in ("new", "backfill"):
         raise BatchError(f"--mode {mode!r} is not planned by this command; use new or backfill")
     if mode == "new" and (fields or finding_ids):
@@ -312,7 +317,7 @@ def prepare_batches(
         for fid, f in findings.items()
     }
     plan = BatchPlan(mode, tuple(fields), budget_bytes, batches)
-    manifests = {b.id: _manifest(p, b, texts, info, mode, fields, shown) for b in batches}
+    manifests = {b.id: _manifest(p, b, texts, info, mode, fields, shown, mane) for b in batches}
     return Prepared(plan, manifests, skipped, copies)
 
 
