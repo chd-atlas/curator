@@ -12,6 +12,7 @@
 #
 # Environment:
 #   LLAMA_SRC            required; the llama.cpp checkout
+#   LLAMA_COMMIT         the source's commit, needed only when LLAMA_SRC has no .git to read it from
 #   HF_UI_VERSION        the web-UI asset version fetched into LLAMA_SRC on the login node
 #                        (default b12246, the release the 2026-11-26 benchmark pinned; it must
 #                        be the value used when the assets were fetched)
@@ -24,6 +25,8 @@
 # compute node cannot download, and in a shallow clone llama.cpp resolves their version to "b1",
 # the wrong assets, which failed the first build in 28 s; HF_UI_VERSION pins it. GGML_BACKEND_DL
 # with all CPU variants picks the CPU's best kernels at run time, so one build serves every node.
+# cmake asks git for the commit the server reports, and writes "unknown" on a node without git;
+# `chd-curator ask` refuses such a server, so the commit is read from .git here and given to cmake.
 set -euo pipefail
 LLAMA_SRC="${LLAMA_SRC:?LLAMA_SRC: the llama.cpp checkout}"
 if [[ -n "${MODEL_FILE:-}" ]]; then : "${MODEL_SHA256:?MODEL_SHA256: expected sha256 of MODEL_FILE}"; fi
@@ -38,9 +41,16 @@ echo "node $(hostname); $(lscpu | grep 'Model name' || true)"
 export HF_UI_VERSION="${HF_UI_VERSION:-b12246}"
 LOG_DIR="$(cd "${BUILD_LOG_DIR:-.}" && pwd)"
 cd "$LLAMA_SRC"
+commit="$(cat .git/HEAD 2>/dev/null || true)"
+if [[ "$commit" == "ref: "* ]]; then commit="$(cat ".git/${commit#ref: }" 2>/dev/null || true)"; fi
+commit="${commit:-${LLAMA_COMMIT:-}}"
+if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "cannot read the commit of $LLAMA_SRC from its .git; set LLAMA_COMMIT to it (40 hex digits)" >&2
+  exit 2
+fi
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DBUILD_SHARED_LIBS=ON \
-  -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+  -DLLAMA_BUILD_COMMIT="${commit:0:7}" -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
 cmake --build build -j "${SLURM_CPUS_PER_TASK:-8}" --target llama-server
 ls build/bin/
 build/bin/llama-server --version 2>&1 | tail -3

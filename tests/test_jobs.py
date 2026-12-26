@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -363,6 +364,91 @@ def test_the_build_job_needs_its_inputs_and_pins_the_web_ui_version(tmp_path: Pa
         env={"PATH": os.environ["PATH"]}, capture_output=True, text=True, cwd=tmp_path, timeout=30,
     )  # fmt: skip
     assert done.returncode != 0 and "LLAMA_SRC" in done.stderr
+
+
+BUILD_COMMIT = "78ffbaa18533c2ed51eab2ef5ae0702330efc3e9"
+
+
+def _build(
+    tmp_path: Path, git: dict[str, str], **env: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run llama-build.sbatch on a source tree whose ``.git`` holds ``git``, on a PATH with a stub
+    cmake and no git, as on a compute node. Returns the run and each cmake call's arguments."""
+    src, tools, log = tmp_path / "llama.cpp", tmp_path / "tools", tmp_path / "cmake.log"
+    tools.mkdir()
+    src.mkdir()
+    for name, text in git.items():
+        file = src / ".git" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+    for tool in ("bash", "sh", "cat", "cut", "dirname", "grep", "hostname", "ls", "mkdir", "tail"):
+        found = shutil.which(tool)
+        assert found, tool
+        (tools / tool).symlink_to(found)
+    _sh(tools / "lscpu", "echo Model name: stub\n")
+    _sh(
+        tools / "cmake",
+        f'echo "$*" >> "{log}"\nmkdir -p build/bin\n'
+        "printf '#!/bin/sh\\n' > build/bin/llama-server\n",
+    )
+    # the stub server has to be executable, and the PATH above has no chmod
+    (tools / "chmod").symlink_to(shutil.which("chmod") or "/bin/chmod")
+    with (tools / "cmake").open("a") as out:
+        out.write("chmod +x build/bin/llama-server\n")
+    done = subprocess.run(
+        ["bash", str(JOBS / "llama-build.sbatch")],
+        env={"PATH": str(tools), "LLAMA_SRC": str(src), **env},
+        capture_output=True, text=True, cwd=tmp_path, timeout=30,
+    )  # fmt: skip
+    return done, log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize(
+    "git",
+    [
+        pytest.param({"HEAD": f"{BUILD_COMMIT}\n"}, id="a clone of the release tag"),
+        pytest.param(
+            {"HEAD": "ref: refs/heads/pin\n", "refs/heads/pin": f"{BUILD_COMMIT}\n"},
+            id="a branch checked out",
+        ),
+    ],
+)
+def test_the_build_job_records_the_commit_without_git(tmp_path: Path, git: dict[str, str]) -> None:
+    """cmake asks git for the commit and writes "unknown" where there is none, and ``ask`` refuses
+    a server whose ``build_info`` holds no commit: a cluster's own build was refused that way."""
+    done, calls = _build(tmp_path, git)
+    assert done.returncode == 0, done.stderr
+    assert f"-DLLAMA_BUILD_COMMIT={BUILD_COMMIT[:7]}" in calls[0].split()
+
+
+@pytest.mark.parametrize(
+    ("git", "commit"),
+    [
+        pytest.param({}, BUILD_COMMIT, id="no .git"),
+        pytest.param({"HEAD": f"{BUILD_COMMIT}\n"}, "0" * 40, id="the checkout's own wins"),
+    ],
+)
+def test_the_build_job_takes_llama_commit_only_for_a_tree_without_git(
+    tmp_path: Path, git: dict[str, str], commit: str
+) -> None:
+    done, calls = _build(tmp_path, git, LLAMA_COMMIT=commit)
+    assert done.returncode == 0, done.stderr
+    assert f"-DLLAMA_BUILD_COMMIT={BUILD_COMMIT[:7]}" in calls[0].split()
+
+
+@pytest.mark.parametrize(
+    ("git", "env"),
+    [
+        pytest.param({}, {}, id="no .git"),
+        pytest.param({"HEAD": "ref: refs/heads/gone\n"}, {}, id="a branch with no ref file"),
+        pytest.param({}, {"LLAMA_COMMIT": "b12246"}, id="no .git and a tag as LLAMA_COMMIT"),
+    ],
+)
+def test_the_build_job_refuses_a_tree_whose_commit_it_cannot_read(
+    tmp_path: Path, git: dict[str, str], env: dict[str, str]
+) -> None:
+    done, calls = _build(tmp_path, git, **env)
+    assert done.returncode == 2 and "LLAMA_COMMIT" in done.stderr and calls == []
 
 
 def test_the_cluster_job_runs_the_serve_script_with_its_environment(
