@@ -34,7 +34,8 @@ is not a paper of the batch (another batch reads it), ``LIT011`` (a Publication 
 believed only when its exit code is 0 or 1, its last line is the summary, the summary's error
 count equals the ``ERROR`` lines and agrees with the exit code, and nothing holds a traceback;
 otherwise its raw output is the report and the exit code is 1, so a crashed validator is never
-"OK".
+"OK". A finding the copy numbered is named in every line by the id the agent's file gives it, the
+only one the agent can look up.
 
 Exit codes (see the CLI): 0 only when nothing unexpected was reported, 1 for an unexpected error
 or an answer that cannot be believed, 2 for a batch file that does not load.
@@ -208,6 +209,7 @@ def _read_findings(path: Path, schema: Mapping[str, Any]) -> list[dict[str, Any]
         raise CheckError(f"{path}: {exc}") from None
 
 
+_FINDING_ID: Final = re.compile(r"CHDA:LIT:[0-9]{7}")
 _LOCAL_ID: Final = re.compile(r"CHDA:LIT:0([789])([0-9]{2})[0-9]{3}")
 # What each pass defers: the shape of another batch's local id its next command resolves (or
 # ignores), and what the NOT CHECKED line says about it.
@@ -252,9 +254,9 @@ def _defer_other_batches(
 
 def _applied(
     root: Path, run: RunPaths, plan: BatchPlan, batch: Batch, which: str, approved: str
-) -> tuple[Curated, bytes, bytes | None, list[str]]:
-    """The literature file after the batch's pass, the registry when its counter moved, and the
-    ``NOT CHECKED`` lines."""
+) -> tuple[Curated, bytes, bytes | None, list[str], dict[str, str]]:
+    """The literature file after the batch's pass, the registry when its counter moved, the
+    ``NOT CHECKED`` lines, and the file's own id of each finding that was numbered."""
     path = _pass_file(run, batch, which)
     if not path.is_file():
         raise CheckError(f"{path}: the batch has no such file")
@@ -279,11 +281,13 @@ def _applied(
         applied = apply_judged(state, run, accepted)
         counter = read_counter(c.reg, PREFIX)
         literature, new_counter = applied.literature, applied.new_counter
+        numbered = {local: final for local, final in applied.mapping.items() if local in digests}
     else:
         c = read_curated(root, run, approved, refuse_merged=False)
         schema: Any = c.lit_validator.schema
         notes = []
         counter = new_counter = read_counter(c.reg, PREFIX)
+        numbered = {}
         if plan.mode == "backfill":
             declared = check_backfill_declaration(plan, schema)
             literature = apply_backfill(c, backfill_fields(path, batch, c, declared))
@@ -291,10 +295,10 @@ def _applied(
             found, notes = _defer_other_batches(_read_findings(path, schema), plan, batch, which)
             check_new_findings(found, batch, c, {})
             years = paper_years(c, run, sorted({str(f["publication"]) for f in found}))
-            literature, _, new_counter = append_numbered(c.lit, found, years, counter)
+            literature, numbered, new_counter = append_numbered(c.lit, found, years, counter)
             literature = _with_exclusions(literature, path, batch, found, c, schema)
     registry = with_counter(c.reg, PREFIX, new_counter) if new_counter != counter else None
-    return c, literature, registry, notes
+    return c, literature, registry, notes, {final: local for local, final in numbered.items()}
 
 
 def _with_exclusions(
@@ -358,11 +362,12 @@ def check_batch(
     if batch is None:
         raise CheckError(f"batch {batch_id} is not in batches.json ({run.batches_json})")
     with tempfile.TemporaryDirectory(prefix="chd-curator-check-") as scratch:
-        c, literature, registry, notes = _applied(root, run, plan, batch, which, approved)
+        c, literature, registry, notes, own = _applied(root, run, plan, batch, which, approved)
         _build_scratch(root, Path(scratch), c, literature, registry)
         try:
             code, stdout, stderr = run_validate(Path(scratch), atlas_cli)
         except AtlasError as exc:
             return Checked(1, (*notes, "UNEXPECTED ERRORS:", str(exc)))
     done = report(code, stdout, stderr, batch.papers)
-    return Checked(done.code, (*notes, *done.lines))
+    lines = [_FINDING_ID.sub(lambda m: own.get(m[0], m[0]), line) for line in done.lines]
+    return Checked(done.code, (*notes, *lines))

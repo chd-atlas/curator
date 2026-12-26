@@ -34,7 +34,10 @@ exit 2).
 * **Attribution.** With ``check-batch``, every finding's ``extracted_by`` is set by code before
   the answer is checked (``_attribute``; R-SWA-53), never taken from the model, and the row says
   ``"attribution": "set by ask"`` only when that changed a value the model wrote.
-* **Retry.** At most two, each with the errors appended verbatim to the ``user`` text. A
+* **Retry.** At most two, each with the refused answer and its errors appended verbatim to the
+  ``user`` text, so that the model corrects that answer: given the errors alone it wrote a new
+  one, which could break a rule the first had kept. An answer that would not fit the context
+  beside its errors is left out. A
   transient backend error is not a retry: it backs off 5, 20, 60 s and then gives up. For
   ``claude_code`` an outage is the CLI's own ``api_error`` report (HTTP 429 or 5xx, or a failed
   connection) or a timeout; the CLI retries inside each call before it reports (measured with
@@ -105,6 +108,11 @@ _FENCE: Final = re.compile(r"```(?:json)?[ \t]*\n(.*)\n```", re.S)
 _EMAIL_ERROR: Final = "the answer contains an email address that is not in its input"
 _REFUSED: Final = "--- your previous answer was refused ---"
 _END_REFUSED: Final = "--- end of refusal ---"
+_PREVIOUS: Final = "--- your previous answer ---"
+_END_PREVIOUS: Final = "--- end of your previous answer ---"
+_AGAIN: Final = (
+    "Answer again in full: correct what was refused and keep the rest of your previous answer."
+)
 
 Validate = Literal["schema", "check-batch"]
 Row = dict[str, Any]
@@ -487,15 +495,28 @@ def _error(r: _Req, message: str, p: _Progress) -> Row:
     }
 
 
-def _problems(
-    c: _Ctx, r: _Req, ri: RoleInput, parsed: Any, texts: list[str], user: str
-) -> list[str]:
+def _problems(c: _Ctx, r: _Req, ri: RoleInput, parsed: Any, texts: list[str]) -> list[str]:
+    """An address is looked up in the request's own input, never in a retry's: that one also holds
+    the refused answer, and an address in it would pass the second time."""
     errors = _semantic(parsed, c.role, r.key, ri.schema)
     if errors:
         return errors
-    if _foreign_email(texts + [canonical(parsed)], ri.system, user):
+    if _foreign_email(texts + [canonical(parsed)], ri.system, ri.user):
         return [_EMAIL_ERROR]
     return _check_batch(c, r, parsed) if c.validate == "check-batch" else []
+
+
+def _retry(c: _Ctx, ri: RoleInput, text: str, errors: list[str]) -> str:
+    """The ``user`` text of the call after a refusal: the input, the refused answer where it fits
+    the context, and its errors. Half a surrogate pair in the answer, which no request can carry,
+    is shown as ``?``."""
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    refusal = "\n".join([_REFUSED, *errors, _END_REFUSED])
+    previous = "\n".join([_PREVIOUS, text, _END_PREVIOUS])
+    user = f"{ri.user}\n\n{previous}\n\n{refusal}\n\n{_AGAIN}"
+    if _estimate(ri.system, user) + c.max_tokens > c.spec.context_tokens:
+        return f"{ri.user}\n\n{refusal}"
+    return user
 
 
 def _ask_one(c: _Ctx, r: _Req, ri: RoleInput) -> Row:
@@ -512,7 +533,7 @@ def _run_one(c: _Ctx, r: _Req, ri: RoleInput, p: _Progress) -> Row:
     path = _cache_path(c, ri)
     hit, hit_meta = _read_cache(path)
     hit, hit_set = _attribute(c, r, hit)
-    if hit is not None and not _problems(c, r, ri, hit, [], ri.user):
+    if hit is not None and not _problems(c, r, ri, hit, []):
         return _row(r, ri, c, hit, 0, {}, 0.0, hit_meta, hit_set)
     transient = 0
     user = ri.user
@@ -556,7 +577,7 @@ def _run_one(c: _Ctx, r: _Req, ri: RoleInput, p: _Progress) -> Row:
         parsed, errors = _parse(answer.text)
         parsed, attributed = _attribute(c, r, parsed)
         if not errors:
-            errors = _problems(c, r, ri, parsed, [answer.text], user)
+            errors = _problems(c, r, ri, parsed, [answer.text])
         if not errors:
             if path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -570,7 +591,7 @@ def _run_one(c: _Ctx, r: _Req, ri: RoleInput, p: _Progress) -> Row:
             return _row(r, ri, c, parsed, p.attempts, p.usage, p.seconds, answer.meta, attributed)
         if p.attempts > MAX_RETRIES:
             return _error(r, "the answer was refused after 3 attempts: " + "; ".join(errors), p)
-        user = f"{ri.user}\n\n{_REFUSED}\n" + "\n".join(errors) + f"\n{_END_REFUSED}"
+        user = _retry(c, ri, answer.text, errors)
 
 
 def _preflight(spec: BackendSpec, backend: Backend) -> None:

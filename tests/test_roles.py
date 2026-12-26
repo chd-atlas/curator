@@ -25,6 +25,7 @@ from jsonschema import Draft202012Validator
 from ruamel.yaml import YAML
 
 from chd_curator import roles
+from chd_curator.atlas import Frame
 from chd_curator.roles import ROLES, RoleError, assemble
 from rules_text import restated
 
@@ -577,6 +578,17 @@ def test_the_roles_name_the_title_lines_the_manifests_print() -> None:
     for role in ("extract", "blind-read"):
         assert "`# Batch NN of run ...`" in _task(role)
     assert "`# Judging batch NN of run ...`" in _task("judge")
+
+
+@pytest.mark.parametrize("role", ["extract", "blind-read", "judge"])
+def test_the_readers_and_the_judge_are_told_which_line_names_the_frame(role: str) -> None:
+    """The label the role file names is the one the manifests print."""
+    line, _ = Frame("HGNC:1", "G", "NM_1.3", "NP_1.2", "-").manifest_lines()
+    label, names = line.split(": ", 1)
+    assert names == "transcript NM_1.3, protein NP_1.2"
+    flat = " ".join(_task(role).split())
+    assert f"The manifest's `{label}:` line" in flat and "version included" in flat
+    assert "the transcript frame a command prints" not in flat
 
 
 @pytest.mark.parametrize("role", ["extract", "blind-read", "judge"])

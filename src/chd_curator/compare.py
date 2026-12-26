@@ -36,7 +36,7 @@ from jsonschema import Draft202012Validator
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from chd_curator.atlas import AtlasError, plain, schema_validator
+from chd_curator.atlas import AtlasError, Frame, plain, schema_validator
 from chd_curator.batch import _dump_yaml, backfill_field_problem, declaration_refusal
 from chd_curator.diff import (
     DiffError,
@@ -593,11 +593,16 @@ def summary(c: Comparison) -> str:
 
 
 def _manifest(
-    run: RunPaths, batch: Batch, items: Sequence[Judged], papers: Mapping[str, PaperText]
+    run: RunPaths,
+    batch: Batch,
+    items: Sequence[Judged],
+    papers: Mapping[str, PaperText],
+    mane: Frame | None,
 ) -> str:
     lines = [
         f"# Judging batch {batch.id} of run {run.run_id} (gene {run.symbol})",
         "",
+        *(mane.manifest_lines() if mane is not None else []),
         "Field values below are compared after the notation rules, which settle the spacing after "
         "'c.' or 'p.', around '>' and '+' and between a digit and a base before '>', the star "
         "character, 'greater than', an allele slash, the legacy c.C835T order and a lowercase "
@@ -642,7 +647,11 @@ def _manifest(
 
 
 def render_manifests(
-    run: RunPaths, plan: BatchPlan, analysis: Analysis, texts: Sequence[PaperText]
+    run: RunPaths,
+    plan: BatchPlan,
+    analysis: Analysis,
+    texts: Sequence[PaperText],
+    mane: Frame | None = None,
 ) -> dict[str, str]:
     """``judge-NN.md`` text per batch that has anything to judge."""
     papers = {t.pmid: t for t in texts}
@@ -650,7 +659,7 @@ def render_manifests(
     for batch in plan.batches:
         items = [j for j in analysis.judged if j.batch == batch.id]
         if items:
-            out[batch.id] = _manifest(run, batch, items, papers)
+            out[batch.id] = _manifest(run, batch, items, papers, mane)
     return out
 
 
@@ -704,8 +713,9 @@ def read_second(
     return backfill if plan.mode == "backfill" else new
 
 
-def prepare(run: RunPaths, approved: str) -> Prepared:
-    """Read the run and the curated file, compare, render. Reads only."""
+def prepare(run: RunPaths, approved: str, mane: Frame | None = None) -> Prepared:
+    """Read the run and the curated file, compare, render. Reads only. `mane` is the frame each
+    manifest names (the command always gives it; without it the manifests name none)."""
     stale = [
         *sorted(run.judge.glob("*.decisions.yaml")),
         *sorted(run.judging.glob("*.findings.yaml")),
@@ -735,7 +745,7 @@ def prepare(run: RunPaths, approved: str) -> Prepared:
         raise CompareError(str(exc)) from None
     second = read_second(run, plan, schema)
     analysis = analyse(literature, plan, merged, second, schema)
-    return Prepared(analysis.comparison, render_manifests(run, plan, analysis, texts))
+    return Prepared(analysis.comparison, render_manifests(run, plan, analysis, texts, mane))
 
 
 def write_outputs(run: RunPaths, prepared: Prepared) -> None:

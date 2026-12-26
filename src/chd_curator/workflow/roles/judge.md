@@ -18,8 +18,10 @@ the marker to find the text the manifest describes, and quote only from it.
 
 The `registries` input holds the atlas's cohort and phenotype registries under the same
 marker, by their paths in the atlas: where the cited rules send you to one of those files,
-read it there. Where they send you to anything else you are not given (the burden mirror, the
-transcript frame a command prints), leave that check to the code steps that follow.
+read it there. The manifest's `MANE Select frame:` line gives the transcript and the protein the
+cited rules have `chd-atlas literature frame` print: a `p.` name the rules want on the MANE protein is
+written on the protein given there, version included; `hgvs_c` stays `normalise`'s to write. Where the rules send you to
+anything else you are not given (the burden mirror), leave that check to the code steps that follow.
 
 The `owner_notes` input is `none`, or one line per finding of this batch the owner sent back
 in review, `- <id>: <note>`: settle each such finding with its note in hand, writing it in

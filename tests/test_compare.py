@@ -95,7 +95,12 @@ def test_compare_on_the_merged_fixture_gives_the_literal_comparison_and_one_mani
     assert sorted(f.name for f in p.judging.iterdir()) == ["judge-01.md"]
 
     text = (p.judging / "judge-01.md").read_text()
-    assert text.startswith("# Judging batch 01 of run r1 (gene TBX5)\n")
+    assert text.startswith(
+        "# Judging batch 01 of run r1 (gene TBX5)\n"
+        "\n"
+        "MANE Select frame: transcript NM_181486.4, protein NP_852259.1\n"
+        "\n"
+    )
     assert "compared after the notation rules" in text
     # what the sentence says is settled is what notation.py rewrites, no more (measured: a base's
     # case, an uppercase TER and the spaces inside `p.Arg 279Ter` are not rewritten)

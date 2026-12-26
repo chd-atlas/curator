@@ -230,7 +230,7 @@ def test_a_variant_whose_phenotypes_are_not_the_findings_is_reported_and_nothing
     tmp_path: Path, atlas_root: Path, atlas_cli: Path, scratch_parent: Path
 ) -> None:
     errors, warnings = _baseline(tmp_path, atlas_root, atlas_cli)
-    root, counter = _real_root(tmp_path, atlas_root)
+    root, _ = _real_root(tmp_path, atlas_root)
     batch = root / "local/literature/runs/TBX5/r1/extract/batch-01.findings.yaml"
     _edit(
         batch,
@@ -242,7 +242,7 @@ def test_a_variant_whose_phenotypes_are_not_the_findings_is_reported_and_nothing
     assert code == 1
     assert out == (
         f"{errors + 17} error(s), {warnings} warning(s)\nUNEXPECTED ERRORS:\n"
-        f"ERROR [LIT024] {_FILE}:finding CHDA:LIT:{counter + 2:07d}:variant 1: "
+        f"ERROR [LIT024] {_FILE}:finding CHDA:LIT:0901002:variant 1: "
         "phenotype HP:0001629 is not among the finding's phenotypes\n"
     )
     assert _snapshot(root) == before
@@ -451,7 +451,19 @@ def test_every_other_error_is_listed_in_the_order_the_validator_gave_it(
     )
     code, out = _check(p.root, cli)
     assert code == 1
-    assert out == ("10 error(s), 3 warning(s)\nUNEXPECTED ERRORS:\n" + "\n".join(other) + "\n")
+    listed = [line.replace("CHDA:LIT:0009002", "CHDA:LIT:0901001") for line in other]
+    assert out == ("10 error(s), 3 warning(s)\nUNEXPECTED ERRORS:\n" + "\n".join(listed) + "\n")
+
+
+def test_an_error_names_a_finding_as_the_agents_file_does(tmp_path: Path, atlas_root: Path) -> None:
+    """The scratch copy numbers the batch's findings (0901001 becomes 0009002), and the agent has
+    only its own file, and its own ids, to correct. A finding of another file keeps its id."""
+    said = "is one, and CHDA:LIT:0009001 another"
+    p = _fresh(tmp_path, atlas_root)
+    line = f"ERROR [LIT019] {_FILE}:finding CHDA:LIT:0009003:variant 1: CHDA:LIT:0009002 {said}"
+    code, out = _check(p.root, _fake(tmp_path, _stdout(line), code=1))
+    assert code == 1
+    assert f"finding CHDA:LIT:0901002:variant 1: CHDA:LIT:0901001 {said}\n" in out
 
 
 # ---- R-P2-65(a): a crashed or unparseable validator is never OK -------------------------------
@@ -611,6 +623,18 @@ def test_a_judge_pass_replaces_the_judged_finding_and_numbers_the_added_one(
     assert found["CHDA:LIT:0009005"]["summary"].startswith("A third carrier listed")
     assert (seen / ".id_registry.yaml").read_text() == "prefixes:\n  AST: 2\n  LIT: 9005\n"
     assert _snapshot(p.root) == before
+
+
+def test_an_error_on_a_judges_added_finding_names_it_as_the_judges_file_does(
+    tmp_path: Path, atlas_root: Path, stub_atlas: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = _ready(tmp_path, atlas_root, stub_atlas, monkeypatch)
+    lines = [
+        f"ERROR [LIT019] {_FILE}:finding CHDA:LIT:{n}: x" for n in ("0009003", "0009004", "0009005")
+    ]
+    code, out = _check(p.root, _fake(tmp_path, _stdout(*lines), code=1), pass_="judge")
+    named = re.findall(r"finding CHDA:LIT:([0-9]{7})", out)
+    assert code == 1 and named == ["0009003", "0009004", "0701001"]  # the first two are merge's
 
 
 def test_a_judge_id_an_earlier_assemble_numbered_replaces_that_finding_instead_of_adding_another(

@@ -72,6 +72,14 @@ class Frame:
     protein: str
     strand: str  # "+" or "-": the gene's, which a listed `del<bases>` is read on
 
+    def manifest_lines(self) -> list[str]:
+        """The lines a reader's and the judge's manifest name the frame with. The models that read
+        a manifest run no command, and guess a version nothing gives them (NP_... .1)."""
+        return [
+            f"MANE Select frame: transcript {self.transcript}, protein {self.protein}",
+            "",
+        ]
+
 
 MANE_TRANSCRIPTS: Final = "mirrors/mane_transcripts.tsv"
 
