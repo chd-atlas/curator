@@ -1081,14 +1081,15 @@ it.
 ### Reporting a run
 
 `chd-curator report --run-dir <run folder> --answers <role>=<answers file> ... [--trace <Nextflow trace>] [--local-usage <sidecar> ...] --out-dir <dir>`
-writes `report.json` and `report.md` and prints one summary line, for example `8 findings: 1 agreed,
-7 judged, 0 corrected by the owner; 14% of tokens local`. Per process (`--answers` may repeat for a
+writes `report.json` and `report.md` and prints one summary line, for example `9 findings: 1 agreed,
+7 judged, 1 from one reader only, 0 corrected by the owner; 14% of tokens local`. Per process (`--answers` may repeat for a
 role) it states the tier (`triage-screen` is local, every other role capable), seconds and tokens
 from `ask`'s rows, and wall time from the trace's `process` and `realtime` columns. The trace
 never gives core-hours, since a task's CPUs times its realtime is not a model's work; the local
 tier's core-hours come only from the `--local-usage` sidecars `serve-and-ask.sh` writes, and read
 "not measured" without one. Per finding: `agreed` is `assemble.json`'s `verified`, `judged` its `judged`,
-`corrected by the owner` the findings whose latest decision in `decisions/*.json` is `fix`, and
+`from one reader only` the first reader's findings that `comparison.json` matches to none of the second's and
+that the judge left as written, each named in a warning, `corrected by the owner` the findings whose latest decision in `decisions/*.json` is `fix`, and
 `normalised` the findings `normalise.json` placed. A role that ran on rules differing from its
 register entry's gets a warning. Tokens and seconds spent on failed attempts are counted (`ask` records them on the error row); a model with no register entry (a shadow run) gets a note, and decisions naming findings outside the run are listed and not counted. Each supplement the readers got as a reading copy (`batches.json`'s `reduced`) gets a note giving its size and the rows kept, and `report.json` lists it under reduced_supplements. `chd-curator report` writes no approval.
 

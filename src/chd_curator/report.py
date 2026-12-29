@@ -41,17 +41,23 @@ non-negative number, or whose ``job_id`` is not a string or null is refused (exi
   ``comparison.json``).
 * ``judged``: the ids that are keys of ``assemble.json``'s ``judged``, the findings a judge's
   finding replaced or added.
+* ``one_reader``: the ids in ``comparison.json``'s ``only_first`` that are in neither of the two
+  above: the first reader's finding was matched to none of the second's, and the judge, who
+  writes nothing for one it leaves as it is, wrote nothing for it. It is in the proposal as that
+  one reader wrote it, so a warning names each. 0 when there is no ``assemble.json``.
 * ``corrected_by_owner``: the findings whose latest ``decision`` is ``fix`` in the ``findings``
   of the ``decisions/*.json`` files (``review-decisions`` output). Files are read in name order,
   so for a finding in two files the last file wins. 0 when there is no ``decisions/``. Only ids
-  among the run's findings (``agreed`` or ``judged``) count; any decision id outside them is
-  listed in ``decisions_outside_run`` and named in a warning. With no ``assemble.json`` nothing
-  can be matched: none counts, and the ids are listed in ``decisions_unmatched`` instead.
+  among the run's findings (``agreed``, ``judged`` or ``one_reader``) count; any decision id
+  outside them is listed in ``decisions_outside_run`` and named in a warning. With no
+  ``assemble.json`` nothing can be matched: none counts, and the ids are listed in
+  ``decisions_unmatched`` instead.
 * ``normalised``: the distinct findings with at least one entry of ``outcome`` ``placed`` in
   ``normalise.json``'s ``variants``, that is, whose variant code placed. 0 when there is no
   such file.
-* ``total``: the findings in ``agreed`` or ``judged`` (their union). The other three counts are
-  not parts of it: a finding is agreed or judged, and may also be corrected or normalised.
+* ``total``: the findings in ``agreed``, ``judged`` or ``one_reader`` (their union). The other two
+  counts are not parts of it: a finding is one of those three, and may also be corrected or
+  normalised.
 
 With no ``assemble.json`` nothing is settled yet: the counts are 0 and a warning says so.
 
@@ -67,7 +73,7 @@ fact in ``unqualified_models``. A test backend (``replay``, ``fake``) gets none.
 entry's for that row's ``model_key``: ``warning: <role> ran on rules that changed since its
 qualification (<n> answers)``. A row whose model has no entry for the role (a test backend, or
 a shadow run), or whose entry has no rules digest (a reference), cannot be compared and gives
-no warning.
+no warning. The findings in ``one_reader``, in one warning that lists their ids.
 """
 
 from __future__ import annotations
@@ -88,6 +94,7 @@ from chd_curator.run import (
     RunPaths,
     load_assemble,
     load_batches,
+    load_comparison,
     load_normalise,
     reduction_json,
 )
@@ -307,7 +314,8 @@ def _summary(findings: Mapping[str, int], local: int, total: int) -> str:
     tokens = f"{_percent_local(local, total)}% of tokens local" if total else "no tokens recorded"
     return (
         f"{findings['total']} findings: {findings['agreed']} agreed, {findings['judged']} "
-        f"judged, {findings['corrected_by_owner']} corrected by the owner; {tokens}"
+        f"judged, {findings['one_reader']} from one reader only, "
+        f"{findings['corrected_by_owner']} corrected by the owner; {tokens}"
     )
 
 
@@ -324,9 +332,10 @@ def _markdown(report: Mapping[str, Any]) -> str:
         "| --- | --- |",
         f"| two blind readers agreed | {f['agreed']} |",
         f"| a judge decided | {f['judged']} |",
+        f"| only one reader reported it | {f['one_reader']} |",
         f"| corrected by the owner | {f['corrected_by_owner']} |",
         f"| normalised by code | {f['normalised']} |",
-        f"| total (agreed or judged) | {f['total']} |",
+        f"| total | {f['total']} |",
         "",
         "## Processes",
         "",
@@ -431,6 +440,7 @@ def write_report(
         )
     try:
         record = load_assemble(paths)
+        only_first = load_comparison(paths).only_first
         normalised = _placed(paths)
         plan = load_batches(paths) if paths.batches_json.is_file() else None
     except RunFormatError as exc:
@@ -446,11 +456,20 @@ def write_report(
     if record is None:
         agreed: set[str] = set()
         judged: set[str] = set()
+        one_reader: set[str] = set()
         warnings.append(
             "warning: the run has no assemble.json, so no finding is counted as agreed or judged"
         )
     else:
         agreed, judged = set(record.verified), set(record.judged)
+        one_reader = set(only_first) - agreed - judged
+    if one_reader:
+        warnings.append(
+            "warning: these findings of one reader were matched to none of the other's, and the "
+            "judge left them as written; check them against the paper first: "
+            f"{', '.join(sorted(one_reader))}"
+        )
+    in_run = agreed | judged | one_reader
     outside: list[str] = []
     unmatched_ids: list[str] = []
     if record is None:
@@ -461,17 +480,18 @@ def write_report(
                 "matched to findings because the run has no assemble.json; none counted"
             )
     else:
-        outside = sorted(set(decided) - agreed - judged)
+        outside = sorted(set(decided) - in_run)
     if outside:
         warnings.append(
             "warning: decisions/ names findings that are not findings of this run, "
             f"not counted: {', '.join(outside)}"
         )
-    corrected = sum(1 for i, d in decided.items() if d == "fix" and i in agreed | judged)
+    corrected = sum(1 for i, d in decided.items() if d == "fix" and i in in_run)
     findings = {
-        "total": len(agreed | judged),
+        "total": len(in_run),
         "agreed": len(agreed),
         "judged": len(judged),
+        "one_reader": len(one_reader),
         "corrected_by_owner": corrected,
         "normalised": normalised,
     }

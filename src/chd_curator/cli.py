@@ -2029,12 +2029,13 @@ def report_command(
     Tokens and seconds come from the answers files (`ask`'s rows), wall time per process from
     the trace (never core-hours: a task's cpus x realtime is not a model's work), the local
     tier's core-hours only from `--local-usage` sidecars ("not measured" without one), and the
-    findings' counts from the run folder: `agreed` and `judged` from
-    assemble.json, `corrected by the owner` from decisions/*.json, `normalised` from
+    findings' counts from the run folder: `agreed` and `judged` from assemble.json, `from one
+    reader only` from comparison.json (the findings the judge left as one reader wrote them,
+    each named in a warning), `corrected by the owner` from decisions/*.json, `normalised` from
     normalise.json. Writes report.json and report.md, and prints the summary line. A role whose
     answers carry rules that differ from its register entry's gets a warning. Exit 2 for an
-    unreadable or malformed input, an unknown role, a trace lacking process, cpus or realtime,
-    a sidecar that is not `{cpus, seconds, job_id}`, or a folder that is not a run. Writes no
+    unreadable or malformed input, an unknown role, a trace lacking process, cpus or realtime, a
+    sidecar that is not `{cpus, seconds, job_id}`, or a folder that is not a run. Writes no
     approval.
     """
     pairs: list[tuple[str, Path]] = []
