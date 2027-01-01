@@ -159,13 +159,13 @@ def test_the_summary_line_counts_each_way_a_finding_was_settled(tmp_path: Path) 
         "total": 5,
         "agreed": 2,
         "judged": 3,
-        "one_reader": 0,
+        "neither": 0,
         "corrected_by_owner": 1,
         "normalised": 4,
     }
     assert (
         report["summary"]
-        == "5 findings: 2 agreed, 3 judged, 0 from one reader only, 1 corrected by the owner; "
+        == "5 findings: 2 agreed, 3 judged, 0 neither agreed nor judged, 1 corrected by the owner; "
         "13% of tokens local"
     )
     by_role = {p["role"]: p for p in report["processes"]}
@@ -183,11 +183,11 @@ def test_the_summary_line_counts_each_way_a_finding_was_settled(tmp_path: Path) 
     [
         (
             {"verified": [1, 2, 3]},
-            "3 findings: 3 agreed, 0 judged, 0 from one reader only, 0 corrected by the owner",
+            "3 findings: 3 agreed, 0 judged, 0 neither agreed nor judged, 0 corrected by the owner",
         ),
         (
             {"judged": [1, 2, 3, 4], "fixed": [2]},
-            "4 findings: 0 agreed, 4 judged, 0 from one reader only, 1 corrected by the owner",
+            "4 findings: 0 agreed, 4 judged, 0 neither agreed nor judged, 1 corrected by the owner",
         ),
     ],
 )
@@ -199,45 +199,73 @@ def test_a_fixture_where_all_findings_agree_and_one_where_none_do(
     assert report["summary"] == line + "; no tokens recorded"
 
 
-def test_a_finding_one_reader_reported_and_the_judge_left_alone_is_counted_and_named(
+def test_a_finding_neither_agreed_nor_judged_is_counted_and_named(
     tmp_path: Path,
 ) -> None:
-    """Findings 5, 6 and 7 come from the first reader only. The judge rewrote 5, so it is judged;
-    it wrote nothing for 6 and 7, which reach the proposal as one reader wrote them. The owner's
-    fix on 6 is a decision on a finding of this run."""
+    """Findings 5, 6 and 7 were matched to none of the second reader's. The judge rewrote 5, so it
+    is judged; no judge's finding replaces 6 or 7. The warning says only that: `assemble` also
+    accepts such a finding when no judge read it, and the second reader may have reported the same
+    result without a match. The owner's fix on 6 is a decision on a finding of this run."""
     run = make_run(
-        tmp_path / "root", verified=[1], judged=[2, 3, 4, 5], only_first=[5, 6, 7], fixed=[6]
+        tmp_path / "root", verified=[1], judged=[2, 3, 4, 5], only_first=[7, 5, 6], fixed=[6]
     )
     report = _report(run, [], tmp_path / "out")
     assert report["findings"] == {
         "total": 7,
         "agreed": 1,
         "judged": 4,
-        "one_reader": 2,
+        "neither": 2,
         "corrected_by_owner": 1,
         "normalised": 0,
     }
     assert report["summary"] == (
-        "7 findings: 1 agreed, 4 judged, 2 from one reader only, 1 corrected by the owner; "
+        "7 findings: 1 agreed, 4 judged, 2 neither agreed nor judged, 1 corrected by the owner; "
         "no tokens recorded"
     )
     assert _fid(6) not in report["decisions_outside_run"]
-    (warning,) = [w for w in report["warnings"] if "of one reader" in w]
-    assert _fid(6) in warning and _fid(7) in warning
-    assert _fid(5) not in warning
+    warning = (
+        "warning: these findings were matched to none of the second reader's, and no judge's "
+        "finding replaces them, so the proposal has only the first reader's version; check them "
+        f"against the paper first: {_fid(6)}, {_fid(7)}"
+    )
+    assert warning in report["warnings"]
     md = (tmp_path / "out" / "report.md").read_text("utf-8")
-    assert "| only one reader reported it | 2 |" in md
+    assert "| neither agreed nor judged | 2 |" in md
     assert "| total | 7 |" in md
     assert warning in md
 
 
-def test_no_warning_when_the_judge_settled_every_finding_one_reader_reported(
+def test_no_warning_when_every_unmatched_finding_was_judged(
     tmp_path: Path,
 ) -> None:
     run = make_run(tmp_path / "root", verified=[1], judged=[2], only_first=[2])
     report = _report(run, [], tmp_path / "out")
-    assert report["findings"]["one_reader"] == 0
+    assert report["findings"]["neither"] == 0
     assert report["warnings"] == []
+
+
+def test_a_settled_run_that_lost_its_comparison_says_its_counts_may_be_short(
+    tmp_path: Path,
+) -> None:
+    run = make_run(tmp_path / "root", verified=[1], judged=[2], only_first=[3])
+    (run / "comparison.json").unlink()
+    report = _report(run, [], tmp_path / "out")
+    assert report["findings"]["total"] == 2
+    assert report["warnings"] == [
+        "warning: the run has no comparison.json, so a finding neither agreed nor judged is "
+        "not counted"
+    ]
+
+
+def test_an_unreadable_comparison_is_refused_by_name(tmp_path: Path) -> None:
+    run = make_run(tmp_path / "root", verified=[1], only_first=[2])
+    (run / "comparison.json").write_text("{", "utf-8")
+    result = runner.invoke(
+        app, ["report", "--run-dir", str(run), "--out-dir", str(tmp_path / "out")]
+    )
+    assert result.exit_code == 2
+    assert "comparison.json" in result.output
+    assert not (tmp_path / "out" / "report.json").exists()
 
 
 def test_no_local_tokens_is_zero_percent_and_no_tokens_is_said(tmp_path: Path) -> None:
@@ -258,7 +286,7 @@ def test_a_run_with_no_assemble_counts_no_findings_and_says_so(tmp_path: Path) -
     run = make_run(tmp_path / "root", only_first=[1], assemble=False)
     report = _report(run, [], tmp_path / "out")
     assert report["findings"]["total"] == 0
-    assert report["findings"]["one_reader"] == 0
+    assert report["findings"]["neither"] == 0
     assert any("assemble.json" in w for w in report["warnings"])
 
 
@@ -446,7 +474,7 @@ def test_the_command_writes_the_two_files_and_prints_the_summary(tmp_path: Path)
     )
     assert result.exit_code == 0, result.output
     assert (
-        "3 findings: 2 agreed, 1 judged, 0 from one reader only, 0 corrected by the owner; "
+        "3 findings: 2 agreed, 1 judged, 0 neither agreed nor judged, 0 corrected by the owner; "
         "0% of tokens local" in result.output
     )
     assert sorted(p.name for p in out.iterdir()) == ["report.json", "report.md"]
@@ -512,7 +540,7 @@ def test_the_summary_says_100_percent_local_and_0_percent_local(
     f = answers_file(tmp_path / "a.jsonl", [row("a", {"total_tokens": 9}, 1)])
     summary = _report(run, [(role, f)], tmp_path / "out")["summary"]
     assert summary == (
-        "1 findings: 1 agreed, 0 judged, 0 from one reader only, 0 corrected by the owner; "
+        "1 findings: 1 agreed, 0 judged, 0 neither agreed nor judged, 0 corrected by the owner; "
         f"{percent}% of tokens local"
     )
 
